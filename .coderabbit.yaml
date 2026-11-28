@@ -10,7 +10,6 @@ reviews:
     drafts: false
   path_filters:
     - '!**/target/**'
-    - '!.beads/**/*.jsonl'
     - '!reports/**/artifacts/**'
     - '!reports/**/*.json'
     - '!scripts/testdata/**'

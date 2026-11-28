@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Session bootstrap for Claude Code (local CLI + CLAUDE_CODE_REMOTE cloud).
-# Must always exit 0 so missing bd/cargo never bricks a cloud session.
+# Must always exit 0 so missing cargo never bricks a cloud session.
 #
 # Usage:
-#   claude-session-start.sh           # full: bd prime + optional cargo fetch
-#   claude-session-start.sh prime     # lightweight: bd prime only (PreCompact)
+#   claude-session-start.sh           # full: optional cargo fetch
+#   claude-session-start.sh prime     # lightweight: no network fetch (PreCompact)
 set -u
 
 MODE="${1:-full}"
@@ -15,10 +15,6 @@ else
   ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 fi
 cd "$ROOT" || exit 0
-
-if command -v bd >/dev/null 2>&1; then
-  bd prime 2>/dev/null || true
-fi
 
 # Network fetch only on full SessionStart — not PreCompact.
 # --locked: do not rewrite Cargo.lock. Bound with timeout/gtimeout only;

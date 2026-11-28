@@ -20,4 +20,3 @@ exclude:
       - target
       - .codacy
       - .kilo
-      - .beads

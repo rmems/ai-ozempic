@@ -53,63 +53,9 @@ just experiment-smoke   # release CLI --help + CKPT / run3 path presence
 
 ---
 
-## 2. Git hooks (call `just`)
+## 2. Local quality gates
 
-Hooks live in **`.githooks/`** (tracked).
-
-⚠ **`core.hooksPath` is owned by beads, not by `.githooks`.** Beads installs its
-own hooks and points `core.hooksPath` at `.beads/hooks`. Git consults **only**
-that directory — `.git/hooks` and `.githooks` are then ignored entirely. So
-`git config core.hooksPath .githooks` (what this file used to say) would
-silently disable beads sync, while leaving it as beads set it silently disabled
-`just review`. Neither is what you want, which is why the two are **chained**.
-
-Since GH #97, each tracked `.beads/hooks/{pre-commit,pre-push}` runs the beads
-block first and then invokes the matching `.githooks/` script:
-
-```
-.beads/hooks/pre-push
-  ├── BEADS INTEGRATION block   → bd hooks run pre-push   (sync)
-  └── PROJECT QUALITY GATE block → .githooks/pre-push → just review
-```
-
-The gate block sits **outside** the beads markers on purpose: `bd hooks install`
-preserves user content outside its markers across installs and upgrades. The one
-command that would destroy it is `bd hooks install --force`; if you ever run
-that, re-apply the block and check with `just doctor`.
-
-| Hook | Runs | Skip |
-|------|------|------|
-| `.beads/hooks/pre-push` | beads sync, then `just review` | `git push --no-verify` |
-| `.beads/hooks/pre-commit` | beads export, then `just check` | `git commit --no-verify` |
-
-`BEADS_SKIP_PROJECT_GATE=1` skips only the `just` half while still running the
-beads sync — use it when you need the export but not a 2–4 minute gate.
-
-### Bootstrap (once per clone)
-
-`core.hooksPath` lives in `.git/config`, which is **not** shared by git, and
-beads writes it as an **absolute** path — so it does not survive a fresh clone
-and is wrong inside a worktree. Set it explicitly:
-
-```bash
-git config core.hooksPath "$(git rev-parse --show-toplevel)/.beads/hooks"
-just doctor    # confirms the path AND that the project gate is chained
-```
-
-Requirements on `PATH`: `just`, `cargo`, `python3`, and for Python tests `numpy`
-(`python3 -m pip install --user 'numpy>=1.26,<3'`).
-
-Verify:
-
-```bash
-git config --get core.hooksPath   # expect: <repo>/.beads/hooks
-just doctor                       # expect: "project gate chained into both hooks"
-bd github status                  # should not say "Not configured"
-```
-
-Agents: if `core.hooksPath` is unset, still run `just review` before any push.
-Do not disable hooks permanently; use `--no-verify` only for documented emergencies.
+Run `just check` while iterating and `just review` before pushing.
 
 ---
 
@@ -244,15 +190,6 @@ branch references (e.g., `@master`):
 - Repository actions (`owner/repo@ref`): use the full commit SHA.
 - Container actions (`docker://image`): use an image digest (`@sha256:...`).
 
-### Docker (path-scoped; not in `just review`)
-
-When you touch `Dockerfile`, `Cargo.toml`, `Cargo.lock`, `src/**`, or `dissect/**`:
-
-```bash
-docker build --target tester -t grok-ozempic:test .
-docker build --target runtime -t grok-ozempic:latest .
-```
-
 ### CLI smoke without `just`
 
 ```bash
@@ -299,7 +236,7 @@ qodana scan --linter qodana-python-community --project-dir . \
 
 1. `just doctor` if the environment is unfamiliar
 2. **`just review`** (or `just review-full` when static analysis matters)
-3. Diff hygiene: no secrets, no multi-GiB weights, no accidental `.beads` noise
+3. Diff hygiene: no secrets, no multi-GiB weights
 4. Commit with imperative subject + GH / Linear IDs when known
 5. If the open PR branch is behind `main`, run `git fetch origin` then `git merge --no-edit origin/main`; never rebase or force-push it
 6. `git push`

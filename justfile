@@ -4,7 +4,7 @@
 # Cargo features, Python test modules, or local checkpoint paths.
 #
 # Discovery:  just --list
-# Pre-push gate: just review  (see REVIEW.md + .githooks/)
+# Pre-push gate: just review  (see REVIEW.md)
 # No multi-GiB weights required for: check, test, build, ci, review, doctor
 # experiment-smoke needs local CKPT / GROK_OZEMPIC_DISSECT_RUN (fails loud if missing)
 # review-full / qodana need the Qodana CLI (and usually Docker)
@@ -105,17 +105,11 @@ _codex-hook-tests:
     fi
     echo '+ jq empty .codex/hooks.json'
     jq empty .codex/hooks.json
-    if [[ -f .muse/hooks.json ]]; then
-      echo '+ jq empty .muse/hooks.json'
-      jq empty .muse/hooks.json
-    else
-      echo 'skip: .muse/hooks.json not present'
-    fi
     shopt -s nullglob
-    hooks=(.codex/hooks/*.sh .muse/hooks/*.sh)
+    hooks=(.codex/hooks/*.sh)
     shopt -u nullglob
     if [[ ${#hooks[@]} -eq 0 ]]; then
-      echo 'error: no coauthor hook scripts under .codex/hooks or .muse/hooks' >&2
+      echo 'error: no coauthor hook scripts under .codex/hooks' >&2
       exit 1
     fi
     for hook in "${hooks[@]}"; do
@@ -150,8 +144,7 @@ _optional-linters:
     fi
     if command -v shellcheck >/dev/null 2>&1; then
       shopt -s nullglob
-      scripts=(scripts/*.sh .githooks/pre-commit .githooks/pre-push \
-               .codex/hooks/*.sh .beads/hooks/pre-commit .beads/hooks/pre-push)
+      scripts=(scripts/*.sh .codex/hooks/*.sh)
       if [[ ${#scripts[@]} -gt 0 ]]; then
         echo "+ shellcheck ${scripts[*]}"
         shellcheck "${scripts[@]}"
@@ -208,7 +201,7 @@ ci:
     @just _codex-hook-tests
     @just _optional-linters
 
-# Pre-push quality gate (REVIEW.md + .githooks/pre-push). No Qodana/Docker/weights.
+# Pre-push quality gate (REVIEW.md). No Qodana/Docker/weights.
 review:
     @just ci
     @just _cargo-audit
@@ -375,30 +368,6 @@ doctor:
       status ok "jq $(jq --version 2>/dev/null | head -1)"
     else
       status missing "jq not on PATH (required for just ci coauthor hook tests)"
-    fi
-
-    echo "=== git hooks (GH #97) ==="
-    # Nothing used to detect a broken pre-push gate. beads owns core.hooksPath,
-    # and git consults only that directory, so .githooks runs only if the beads
-    # hooks chain to it. Verify the chain, not just the path.
-    hp="$(git config --get core.hooksPath 2>/dev/null || true)"
-    if [[ -z "${hp}" ]]; then
-      status warn "core.hooksPath unset — no hook runs; see REVIEW.md bootstrap"
-    else
-      status ok "core.hooksPath=${hp}"
-      chained=0
-      for h in pre-commit pre-push; do
-        if [[ -f "${hp}/${h}" ]] && grep -q 'PROJECT QUALITY GATE' "${hp}/${h}" 2>/dev/null; then
-          chained=$((chained + 1))
-        fi
-      done
-      if [[ "${chained}" -eq 2 ]]; then
-        status ok "project gate chained into both hooks (just check / just review)"
-      elif [[ "${chained}" -eq 1 ]]; then
-        status warn "project gate chained into only 1 of 2 hooks — re-apply GH #97 block"
-      else
-        status missing "project gate NOT chained: .githooks never runs, so 'just review' does not gate pushes (GH #97)"
-      fi
     fi
 
     echo "=== crate / CLI ==="

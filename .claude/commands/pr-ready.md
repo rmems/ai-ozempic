@@ -30,8 +30,7 @@ for f in scripts/*.sh; do bash -n "$f"; done
 # Linters -- blocking in CI via .github/workflows/lint.yml (GH #98 / #101).
 # Omitting these is the most common way a "green" local run disagrees with CI.
 ruff check scripts/                      # pip install 'ruff==0.15.14'
-shellcheck scripts/*.sh .githooks/pre-commit .githooks/pre-push \
-           .codex/hooks/*.sh .beads/hooks/pre-commit .beads/hooks/pre-push
+shellcheck scripts/*.sh .codex/hooks/*.sh
 actionlint
 ```
 
@@ -63,13 +62,7 @@ python3 -m unittest scripts.test_export_grok1_embedding_npy -v
 # Cargo.toml or Cargo.lock → cargo-audit.yml
 cargo audit
 
-# Root Docker build inputs (Dockerfile, Cargo.toml, Cargo.lock, src/**, dissect/**,
-# or docker-compose that builds it) → both docker.yml targets
-docker build --target tester -t grok-ozempic:test .
-docker build --target runtime -t grok-ozempic:latest .
-
-# .devcontainer/* or .cursor/Dockerfile: image build only if you changed those Dockerfiles
-# docker build -f .devcontainer/Dockerfile .
+# .cursor/Dockerfile: image build only if changed
 # docker build -f .cursor/Dockerfile .
 ```
 
@@ -77,7 +70,6 @@ docker build --target runtime -t grok-ozempic:latest .
 
 - No secrets, tokens, or credentials
 - No multi-GiB weight artifacts
-- Avoid accidental `.beads/*` noise unless intentional sync
 - Scope matches the issue (do not mix #40 bridge with unrelated refactors unless requested)
 
 ## 3. Commit message
@@ -88,22 +80,7 @@ docker build --target runtime -t grok-ozempic:latest .
 
 ## 4. Tracker update
 
-Before the final code push, file follow-up issues and close finished work in `bd`.
-
-**Do not run `bd dolt push`.** No beads Dolt remote is configured in this repo:
-
-```console
-$ bd dolt remote list
-No remotes configured.
-```
-
-Beads state travels via the committed `.beads/issues.jsonl` export plus
-GitHub/Linear, which stay canonical. This matches `CLAUDE.md` and
-`.claude/rules/agent-workflow.md`; until GH #96 this file contradicted both.
-If a Dolt remote is ever configured, add the push here **and** update those two
-files in the same change.
-
-On the cloud/no-`bd` path, update only the linked GitHub/Linear handoff state.
+Before the final code push, update linked GitHub issues and Linear handoff state.
 
 ## 5. Push until the remote is current
 

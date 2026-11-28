@@ -44,8 +44,6 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
 
 pre_hook="$repo_root/.codex/hooks/coauthor-record-head.sh"
 post_hook="$repo_root/.codex/hooks/coauthor-commit.sh"
-muse_pre_hook="$repo_root/.muse/hooks/coauthor-record-head.sh"
-muse_post_hook="$repo_root/.muse/hooks/coauthor-commit.sh"
 test_root=$(mktemp -d)
 trap 'rm -rf "$test_root"' EXIT
 
@@ -152,9 +150,6 @@ assert_state_clean
 run_hook "$pre_hook" 'git commit -m skipped && git push origin HEAD'
 run_hook "$post_hook" 'git commit -m skipped && git push origin HEAD'
 assert_state_clean
-run_hook "$muse_pre_hook" 'git commit -m skipped && git push origin HEAD'
-run_hook "$muse_post_hook" 'git commit -m skipped && git push origin HEAD'
-assert_state_clean muse-coauthor
 
 # A later command that only echoes "git commit" must not reattribute HEAD.
 run_hook "$pre_hook" 'echo "git commit"'
