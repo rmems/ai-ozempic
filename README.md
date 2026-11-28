@@ -1,5 +1,7 @@
 # grok-ozempic
 
+> **Project status:** I’m taking a break from this repository while I build a better understanding of machine learning. I plan to return when I’m ready to continue the work.
+
 **Experimental out-of-core Grok-1 quantization with measured routing and residual-fidelity tradeoffs.**
 
 This crate turns heavyweight MoE checkpoints into a spiking-friendly representation using a ternary SNN encoding and FP16 conversion or passthrough where routing-critical tensors must stay protected from ternary quantization. **Grok-1 is the reference family**; the planner and alignment engine are reusable—see [`docs/adding-a-model.md`](docs/adding-a-model.md). Reusable CUDA kernels live in [`myelin-accelerator`](https://github.com/Limen-Neural/myelin-accelerator). `BackendKernel` is the intended future FFI seam, not a live route to those kernels today (`MyelinBackend` only exposes feature-gated host packing, and `quantize-goz1` still calls `quantizer.rs` directly).
