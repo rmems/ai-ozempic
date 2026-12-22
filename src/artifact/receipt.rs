@@ -3,6 +3,7 @@ use crate::error::{GrokOzempicError, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fs;
+use std::io::Write;
 use std::path::Path;
 
 const SCHEMA: &str = "ai-ozempic-artifact-receipt";
@@ -69,6 +70,22 @@ pub(super) fn build(root: &Path, dry_run: bool, emitted: &[&str]) -> Result<Arti
         model_payload: ModelPayloadStatus::Absent,
         files,
     })
+}
+
+pub(super) fn publish(path: &Path, receipt: &ArtifactReceipt) -> Result<()> {
+    let root = path
+        .parent()
+        .expect("receipt is placed inside the output root");
+    let mut staged = tempfile::NamedTempFile::new_in(root)?;
+    serde_json::to_writer_pretty(&mut staged, receipt).map_err(|error| {
+        invalid(format!(
+            "could not write receipt {}: {error}",
+            path.display()
+        ))
+    })?;
+    staged.write_all(b"\n")?;
+    staged.persist(path).map_err(|error| error.error)?;
+    Ok(())
 }
 
 /// Recompute the size and SHA-256 of every file named by a v1 receipt.

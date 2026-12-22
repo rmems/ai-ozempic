@@ -134,13 +134,15 @@ cargo run --features cli -- verify-artifact-receipt --receipt /tmp/grok1-artifac
 The receipt records actual file sizes and SHA-256 digests separately from plan
 fingerprints. Both commands emit metadata only, so their receipts report
 `"model_payload": "absent"` even when `--dry-run` is omitted. Verification checks
-the listed bytes. Use separate output directories for non-dry conversion and
-smoke runs when both need receipts. An existing receipt protects its shared
-metadata file from the other command.
+the listed bytes. A non-dry run needs a separate output directory while the
+other command's non-dry receipt exists, even if the new run omits
+`--emit-receipt`. A dry-run receipt does not trigger that guard.
+
 Rerunning a command replaces its prior receipt or removes it if the flag is
-omitted. When either command emits a receipt, run conversion and smoke
-sequentially in a shared directory, or give concurrent runs separate
-directories. Verify receipts after all writes finish in a trusted directory.
+omitted. If any run emits a receipt, run every writer sharing its output
+directory sequentially, including repeated invocations of the same command.
+Give overlapping writers separate directories. Verify receipts after all
+writes finish in a trusted directory.
 Model fidelity evaluation stays with Magere Brug.
 
 

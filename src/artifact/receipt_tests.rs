@@ -142,3 +142,55 @@ fn portable_artifact_receipt_rejects_invalid_entries() {
         assert!(error.to_string().contains("not a regular file"));
     }
 }
+
+#[test]
+fn portable_artifact_receipt_metadata_failure_writes_no_pass_summary() {
+    let dir = temp_dir("receipt_meta_failure");
+    let manifest = write_manifest(&dir);
+    fs::create_dir(dir.join("artifact.saaq-g1-v0.meta")).unwrap();
+
+    let conversion = convert_grok1_with_receipt(ConvertOptions {
+        checkpoint: None,
+        manifest: &manifest,
+        output_root: &dir,
+        format: GROK1_ARTIFACT_FORMAT,
+        protect_routers: true,
+        protect_norms: true,
+        dry_run: false,
+    });
+    assert!(conversion.is_err());
+    assert!(!dir.join("conversion.summary.md").exists());
+    assert!(!dir.join("artifact.receipt.json").exists());
+
+    let smoke = smoke_grok1_with_receipt(SmokeOptions {
+        checkpoint: None,
+        manifest: &manifest,
+        block: 0,
+        include_embedding: false,
+        include_final_norm: false,
+        output_root: &dir,
+        dry_run: false,
+    });
+    assert!(smoke.is_err());
+    assert!(!dir.join("smoke.summary.md").exists());
+    assert!(!dir.join("smoke.receipt.json").exists());
+}
+
+#[test]
+fn portable_artifact_receipt_guard_uses_only_published_receipts() {
+    let dir = temp_dir("receipt_publication");
+    let path = dir.join("artifact.receipt.json");
+    fs::write(dir.join("index.json"), b"{}").unwrap();
+
+    let staged = tempfile::NamedTempFile::new_in(&dir).unwrap();
+    fs::write(staged.path(), b"{").unwrap();
+    receipt::guard_shared_metadata(false, &path).expect("ignore unpublished partial file");
+
+    fs::write(&path, b"{").unwrap();
+    assert!(receipt::guard_shared_metadata(false, &path).is_err());
+
+    let dry_run = receipt::build(&dir, true, &["index.json"]).unwrap();
+    receipt::publish(&path, &dry_run).unwrap();
+    receipt::guard_shared_metadata(false, &path).expect("published dry-run receipt allows writes");
+    verify_artifact_receipt(&path).unwrap();
+}

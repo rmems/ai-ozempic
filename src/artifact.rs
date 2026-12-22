@@ -1304,18 +1304,12 @@ fn write_conversion_outputs(
         &plan_fingerprint_map(index),
     )?;
     write_json(output_root.join(warning_path), warnings)?;
-    fs::write(output_root.join(summary), conversion_summary(index))?;
     finish_metadata_outputs(
         output_root,
         index,
         emit_receipt.then_some(receipt_path),
-        vec![
-            manifest,
-            index_path,
-            PLAN_FINGERPRINTS_FILE,
-            warning_path,
-            summary,
-        ],
+        (summary, conversion_summary(index)),
+        vec![manifest, index_path, PLAN_FINGERPRINTS_FILE, warning_path],
     )
 }
 
@@ -1339,17 +1333,12 @@ fn write_smoke_outputs(
         &plan_fingerprint_map(index),
     )?;
     write_json(output_root.join(warning_path), warnings)?;
-    fs::write(output_root.join(summary), smoke_summary(index))?;
     finish_metadata_outputs(
         output_root,
         index,
         emit_receipt.then_some(receipt_path),
-        vec![
-            index_path,
-            SMOKE_PLAN_FINGERPRINTS_FILE,
-            warning_path,
-            summary,
-        ],
+        (summary, smoke_summary(index)),
+        vec![index_path, SMOKE_PLAN_FINGERPRINTS_FILE, warning_path],
     )
 }
 
@@ -1357,6 +1346,7 @@ fn finish_metadata_outputs(
     output_root: &Path,
     index: &ArtifactIndex,
     receipt_path: Option<PathBuf>,
+    (summary_path, summary): (&'static str, String),
     mut emitted: Vec<&str>,
 ) -> Result<()> {
     if !index.dry_run {
@@ -1364,9 +1354,11 @@ fn finish_metadata_outputs(
         fs::write(output_root.join(meta), artifact_meta(index))?;
         emitted.push(meta);
     }
+    fs::write(output_root.join(summary_path), summary)?;
+    emitted.push(summary_path);
     if let Some(path) = receipt_path {
         let receipt = receipt::build(output_root, index.dry_run, &emitted)?;
-        write_json(path, &receipt)?;
+        receipt::publish(&path, &receipt)?;
     }
     Ok(())
 }
