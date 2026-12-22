@@ -1,6 +1,6 @@
 //! `quantize-goz1` command: GOZ1 packing via `run_quantization`.
 
-use ai_ozempic::core::stream::manifest_env_path;
+use ai_ozempic::core::stream::{manifest_env_path, manifest_env_paths};
 use ai_ozempic::core::weight_pack::TENSOR_TERNARY;
 use ai_ozempic::types::{
     QuantizationConfig, QuantizationInputFormat, quantize_goz1_config, validate_gif_threshold,
@@ -293,12 +293,6 @@ fn is_quantize_weight_file(path: &Path) -> bool {
     }
 }
 
-/// Active classification manifest path (CLI first, else `manifest_env_path`).
-fn classification_manifest_path(cli: Option<&Path>) -> Option<PathBuf> {
-    cli.map(Path::to_path_buf)
-        .or_else(|| manifest_env_path().map(PathBuf::from))
-}
-
 fn reject_manifest_collision(output: &Path, manifest: &Path) -> anyhow::Result<()> {
     if same_file_identity(manifest, output) {
         anyhow::bail!(
@@ -331,14 +325,17 @@ fn reject_input_weight_collisions(input_dir: &Path, output: &Path) -> anyhow::Re
     Ok(())
 }
 
-/// Reject `--output` when it would overwrite an input weight file or the manifest.
+/// Reject `--output` when it would overwrite an input weight file or a configured manifest.
 fn reject_output_path_collisions(
     input_dir: &Path,
     output: &Path,
     manifest: Option<&Path>,
 ) -> anyhow::Result<()> {
-    if let Some(m) = classification_manifest_path(manifest) {
-        reject_manifest_collision(output, &m)?;
+    if let Some(path) = manifest {
+        reject_manifest_collision(output, path)?;
+    }
+    for path in manifest_env_paths() {
+        reject_manifest_collision(output, Path::new(&path))?;
     }
     reject_input_weight_collisions(input_dir, output)
 }
@@ -409,22 +406,14 @@ mod tests {
         );
     }
 
-    #[test]
-    fn classification_manifest_path_prefers_cli() {
-        let cli = PathBuf::from("cli-manifest.json");
-        assert_eq!(classification_manifest_path(Some(&cli)), Some(cli));
-    }
-
-    /// Env-var collision uses the same `reject_manifest_collision` path as CLI
-    /// once `classification_manifest_path` returns a path. Avoid `set_var` in
-    /// tests (Semgrep unsafe-usage); cover identity via explicit CLI path.
+    /// Both explicit and environment manifest paths use this file identity check.
     #[test]
     fn resolved_manifest_path_collides_with_output() {
         let dir = tempfile_dir();
         let manifest = dir.join("env-or-cli.json");
         fs::write(&manifest, b"{}").unwrap();
         let abs = manifest.canonicalize().unwrap();
-        // Same check path as when classification_manifest_path(None) returns env.
+
         let err = reject_manifest_collision(&abs, &abs).unwrap_err();
         assert!(
             err.to_string().contains("collides"),

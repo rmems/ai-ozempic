@@ -19,9 +19,14 @@ fn manifest_precedence_matches_output_protection() {
         ("Cargo.toml/primary.json", "Cargo.toml/primary.json"),
         ("", "Cargo.toml/legacy.json"),
     ] {
-        for (output, error) in [
-            (expected, "collides with classification manifest"),
-            ("Cargo.toml/unused.goz1", "manifest I/O error"),
+        for (output, error, diagnostic_path) in [
+            (expected, "collides with classification manifest", expected),
+            (
+                "Cargo.toml/legacy.json",
+                "collides with classification manifest",
+                "Cargo.toml/legacy.json",
+            ),
+            ("Cargo.toml/unused.goz1", "manifest I/O error", expected),
         ] {
             let result = Command::new(env!("CARGO_BIN_EXE_ai-ozempic"))
                 .env("AI_OZEMPIC_MANIFEST", new)
@@ -32,7 +37,7 @@ fn manifest_precedence_matches_output_protection() {
             let message = String::from_utf8_lossy(&result.stderr);
             assert!(!result.status.success());
             assert!(
-                message.contains(error) && message.contains(expected),
+                message.contains(error) && message.contains(diagnostic_path),
                 "{message}"
             );
         }

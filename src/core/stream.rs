@@ -104,9 +104,14 @@ pub fn manifest_env_path() -> Option<String> {
     if let Some(forced) = test_manifest_env::current() {
         return forced;
     }
+    manifest_env_paths().next()
+}
+
+/// Nonempty UTF-8 paths from both manifest environment variables, in precedence order.
+pub fn manifest_env_paths() -> impl Iterator<Item = String> {
     [MANIFEST_ENV_VAR, "GROK_OZEMPIC_MANIFEST"]
         .into_iter()
-        .find_map(|key| std::env::var(key).ok().filter(|s| !s.is_empty()))
+        .filter_map(|key| std::env::var(key).ok().filter(|s| !s.is_empty()))
 }
 
 /// Resolve the xai-dissect manifest that governs this `run_quantization`
@@ -1865,11 +1870,11 @@ mod tests {
             .find_map(|key| {
                 std::env::var(key)
                     .ok()
-                    .filter(|s| !s.trim().is_empty())
+                    .filter(|s| !s.is_empty())
                     .map(|value| (key, value))
             }) {
             Some((key, raw)) => {
-                let base = std::path::PathBuf::from(raw.trim());
+                let base = std::path::PathBuf::from(raw);
                 resolve_run3_conversion_manifest(&base).unwrap_or_else(|| {
                     panic!(
                         "{key}={} does not resolve to a run3 \
