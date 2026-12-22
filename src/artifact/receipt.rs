@@ -76,7 +76,15 @@ pub(super) fn publish(path: &Path, receipt: &ArtifactReceipt) -> Result<()> {
     let root = path
         .parent()
         .expect("receipt is placed inside the output root");
-    let mut staged = tempfile::NamedTempFile::new_in(root)?;
+    let builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    let builder = {
+        use std::os::unix::fs::PermissionsExt;
+        let mut builder = builder;
+        builder.permissions(fs::Permissions::from_mode(0o666));
+        builder
+    };
+    let mut staged = builder.tempfile_in(root)?;
     serde_json::to_writer_pretty(&mut staged, receipt).map_err(|error| {
         invalid(format!(
             "could not write receipt {}: {error}",

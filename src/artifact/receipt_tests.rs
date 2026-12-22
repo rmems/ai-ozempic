@@ -193,4 +193,14 @@ fn portable_artifact_receipt_guard_uses_only_published_receipts() {
     receipt::publish(&path, &dry_run).unwrap();
     receipt::guard_shared_metadata(false, &path).expect("published dry-run receipt allows writes");
     verify_artifact_receipt(&path).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let receipt_mode = fs::metadata(&path).unwrap().permissions().mode();
+        let output_mode = fs::metadata(dir.join("index.json"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(receipt_mode, output_mode);
+    }
 }
