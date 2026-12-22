@@ -411,25 +411,52 @@ fn portable_artifact_receipt_preserves_manifest_at_receipt_path() {
 
 #[cfg(unix)]
 #[test]
-fn portable_artifact_receipt_failure_removes_fresh_pass_summary() {
-    let dir = temp_dir("receipt_build_failure");
+fn portable_artifact_receipt_rejects_symlink_destinations_before_writing() {
+    let dir = temp_dir("receipt_symlink_destination");
     let manifest = write_manifest(&dir);
-    let warnings = dir.join("warnings-target.json");
-    fs::write(&warnings, b"{}").unwrap();
-    std::os::unix::fs::symlink(&warnings, dir.join("smoke.warnings.json")).unwrap();
-    let error = smoke_grok1_with_receipt(SmokeOptions {
+    let target = dir.join("preserve.json");
+    let original = b"{\"preserve\":true}";
+    fs::write(&target, original).unwrap();
+    let smoke = || {
+        smoke_grok1_with_receipt(SmokeOptions {
+            checkpoint: None,
+            manifest: &manifest,
+            output_root: &dir,
+            block: 0,
+            include_embedding: false,
+            include_final_norm: false,
+            dry_run: true,
+        })
+    };
+    smoke().unwrap();
+    let receipt = dir.join("smoke.receipt.json");
+    let summary = dir.join("smoke.summary.md");
+    let previous_receipt = fs::read(&receipt).unwrap();
+    let previous_summary = fs::read(&summary).unwrap();
+    let warnings = dir.join("smoke.warnings.json");
+    fs::remove_file(&warnings).unwrap();
+    std::os::unix::fs::symlink(&target, &warnings).unwrap();
+    let error = smoke().expect_err("reject a symlinked smoke output");
+    assert!(error.to_string().contains("smoke.warnings.json"));
+    assert_eq!(fs::read(&receipt).unwrap(), previous_receipt);
+    assert_eq!(fs::read(&summary).unwrap(), previous_summary);
+    assert_eq!(fs::read(&target).unwrap(), original);
+
+    std::os::unix::fs::symlink(&target, dir.join(PLAN_FINGERPRINTS_FILE)).unwrap();
+    let error = convert_grok1_with_receipt(ConvertOptions {
         checkpoint: None,
         manifest: &manifest,
         output_root: &dir,
-        block: 0,
-        include_embedding: false,
-        include_final_norm: false,
+        format: GROK1_ARTIFACT_FORMAT,
+        protect_routers: true,
+        protect_norms: true,
         dry_run: true,
     })
-    .expect_err("receipt rejects symlink");
-    assert!(error.to_string().contains("not a regular file"));
-    assert!(!dir.join("smoke.summary.md").exists());
-    assert!(!dir.join("smoke.receipt.json").exists());
+    .expect_err("reject a symlinked conversion output");
+    assert!(error.to_string().contains(PLAN_FINGERPRINTS_FILE));
+    assert_eq!(fs::read(&target).unwrap(), original);
+    assert!(!dir.join("manifest.used.json").exists());
+    assert!(!dir.join("artifact.index.json").exists());
 }
 
 #[cfg(windows)]
