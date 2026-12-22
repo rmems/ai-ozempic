@@ -55,13 +55,21 @@ pub(super) fn guard_shared_metadata(dry_run: bool, other_receipt: &Path) -> Resu
     }
 }
 
-fn check_previous(path: &Path, recognize: impl FnOnce(&Path) -> Result<()>) -> Result<bool> {
+pub(super) struct OutputPermissions {
+    pub summary: Option<fs::Permissions>,
+    pub receipt: Option<fs::Permissions>,
+}
+
+fn check_previous(
+    path: &Path,
+    recognize: impl FnOnce(&Path) -> Result<()>,
+) -> Result<Option<fs::Permissions>> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_file() => {
             recognize(path)?;
-            Ok(true)
+            Ok(Some(metadata.permissions()))
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Ok(_) => Err(invalid(format!(
             "output path is not a regular file: {}",
             path.display()
@@ -74,16 +82,16 @@ pub(super) fn clear_previous_output(
     receipt_path: &Path,
     summary_path: &Path,
     recognize_summary: impl FnOnce(&Path) -> Result<()>,
-) -> Result<()> {
-    let has_receipt = check_previous(receipt_path, |path| read_receipt(path).map(|_| ()))?;
-    let has_summary = check_previous(summary_path, recognize_summary)?;
-    if has_receipt {
+) -> Result<OutputPermissions> {
+    let receipt = check_previous(receipt_path, |path| read_receipt(path).map(|_| ()))?;
+    let summary = check_previous(summary_path, recognize_summary)?;
+    if receipt.is_some() {
         fs::remove_file(receipt_path)?;
     }
-    if has_summary {
+    if summary.is_some() {
         fs::remove_file(summary_path)?;
     }
-    Ok(())
+    Ok(OutputPermissions { summary, receipt })
 }
 
 pub(super) fn records_file(receipt_path: &Path, path: &Path) -> Result<bool> {
@@ -119,8 +127,12 @@ pub(super) fn build(root: &Path, dry_run: bool, emitted: &[&str]) -> Result<Arti
     })
 }
 
-pub(super) fn publish(path: &Path, receipt: &ArtifactReceipt) -> Result<()> {
-    publish_file(path, |file| {
+pub(super) fn publish(
+    path: &Path,
+    receipt: &ArtifactReceipt,
+    permissions: Option<fs::Permissions>,
+) -> Result<()> {
+    publish_file(path, permissions, |file| {
         serde_json::to_writer_pretty(&mut *file, receipt).map_err(|error| {
             invalid(format!(
                 "could not write receipt {}: {error}",
@@ -132,11 +144,21 @@ pub(super) fn publish(path: &Path, receipt: &ArtifactReceipt) -> Result<()> {
     })
 }
 
-pub(super) fn publish_summary(path: &Path, summary: &str) -> Result<()> {
-    publish_file(path, |file| Ok(file.write_all(summary.as_bytes())?))
+pub(super) fn publish_summary(
+    path: &Path,
+    summary: &str,
+    permissions: Option<fs::Permissions>,
+) -> Result<()> {
+    publish_file(path, permissions, |file| {
+        Ok(file.write_all(summary.as_bytes())?)
+    })
 }
 
-fn publish_file(path: &Path, write: impl FnOnce(&mut fs::File) -> Result<()>) -> Result<()> {
+fn publish_file(
+    path: &Path,
+    permissions: Option<fs::Permissions>,
+    write: impl FnOnce(&mut fs::File) -> Result<()>,
+) -> Result<()> {
     let root = path
         .parent()
         .expect("output is placed inside the output root");
@@ -145,9 +167,13 @@ fn publish_file(path: &Path, write: impl FnOnce(&mut fs::File) -> Result<()>) ->
     let builder = {
         use std::os::unix::fs::PermissionsExt;
         let mut builder = builder;
-        builder.permissions(fs::Permissions::from_mode(0o666));
+        // Apply restrictions at creation so staged data is private too.
+        let mode = permissions.map_or(0o666, |p| p.mode() & 0o666);
+        builder.permissions(fs::Permissions::from_mode(mode));
         builder
     };
+    #[cfg(not(unix))]
+    let _ = permissions;
     let mut staged = builder.tempfile_in(root)?;
     write(staged.as_file_mut())?;
     staged.persist(path).map_err(|error| error.error)?;

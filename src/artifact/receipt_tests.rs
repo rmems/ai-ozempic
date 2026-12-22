@@ -239,6 +239,41 @@ fn portable_artifact_receipt_recovers_missing_index_and_preserves_edited_summary
     assert!(dir.join("smoke.receipt.json").exists());
 }
 
+#[cfg(unix)]
+#[test]
+fn portable_artifact_receipt_rerun_keeps_private_files_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = write_manifest(dir.path());
+    let smoke = || {
+        smoke_grok1_with_receipt(SmokeOptions {
+            checkpoint: None,
+            manifest: &manifest,
+            output_root: dir.path(),
+            block: 0,
+            include_embedding: false,
+            include_final_norm: false,
+            dry_run: true,
+        })
+    };
+    smoke().unwrap();
+    let paths = [
+        dir.path().join("smoke.summary.md"),
+        dir.path().join("smoke.receipt.json"),
+    ];
+    for path in &paths {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    smoke().unwrap();
+    verify_artifact_receipt(&paths[1]).unwrap();
+    for path in paths {
+        assert_eq!(
+            fs::metadata(path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+}
+
 #[test]
 fn portable_artifact_receipt_guard_uses_only_published_receipts() {
     let dir = temp_dir("receipt_publication");
@@ -258,7 +293,7 @@ fn portable_artifact_receipt_guard_uses_only_published_receipts() {
     assert!(receipt::guard_shared_metadata(false, &path).is_err());
 
     let dry_run = receipt::build(&dir, true, &["index.json"]).unwrap();
-    receipt::publish(&path, &dry_run).unwrap();
+    receipt::publish(&path, &dry_run, None).unwrap();
     receipt::guard_shared_metadata(false, &path).expect("published dry-run receipt allows writes");
     verify_artifact_receipt(&path).unwrap();
     #[cfg(unix)]

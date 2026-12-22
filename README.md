@@ -148,6 +148,10 @@ omitted. If any run emits a receipt, run every writer sharing its output
 directory sequentially, including repeated invocations of the same command.
 Give overlapping writers separate directories. Verify receipts after all
 writes finish in a trusted directory.
+
+A previous index must be readable if its summary is still present. A matching
+receipt can identify the summary when the index is missing or malformed.
+If access is denied, restore access or use a fresh output directory.
 Model fidelity evaluation stays with Magere Brug.
 
 

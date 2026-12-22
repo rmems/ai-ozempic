@@ -1318,15 +1318,16 @@ fn write_conversion_outputs(
     let warning_path = "warnings.json";
     let summary = "conversion.summary.md";
     let summary_text = conversion_summary(index);
-    receipt::clear_previous_output(&receipt_path, &output_root.join(summary), |path| {
-        recognize_previous_summary(
-            path,
-            &output_root.join(index_path),
-            &receipt_path,
-            &summary_text,
-            conversion_summary,
-        )
-    })?;
+    let permissions =
+        receipt::clear_previous_output(&receipt_path, &output_root.join(summary), |path| {
+            recognize_previous_summary(
+                path,
+                &output_root.join(index_path),
+                &receipt_path,
+                &summary_text,
+                conversion_summary,
+            )
+        })?;
 
     fs::copy(manifest_path, output_root.join(manifest))?;
     write_json(output_root.join(index_path), index)?;
@@ -1340,6 +1341,7 @@ fn write_conversion_outputs(
         index,
         emit_receipt.then_some(receipt_path),
         (summary, summary_text),
+        permissions,
         vec![manifest, index_path, PLAN_FINGERPRINTS_FILE, warning_path],
     )
 }
@@ -1357,15 +1359,16 @@ fn write_smoke_outputs(
     let warning_path = "smoke.warnings.json";
     let summary = "smoke.summary.md";
     let summary_text = smoke_summary(index);
-    receipt::clear_previous_output(&receipt_path, &output_root.join(summary), |path| {
-        recognize_previous_summary(
-            path,
-            &output_root.join(index_path),
-            &receipt_path,
-            &summary_text,
-            smoke_summary,
-        )
-    })?;
+    let permissions =
+        receipt::clear_previous_output(&receipt_path, &output_root.join(summary), |path| {
+            recognize_previous_summary(
+                path,
+                &output_root.join(index_path),
+                &receipt_path,
+                &summary_text,
+                smoke_summary,
+            )
+        })?;
 
     write_json(output_root.join(index_path), index)?;
     write_json(
@@ -1378,6 +1381,7 @@ fn write_smoke_outputs(
         index,
         emit_receipt.then_some(receipt_path),
         (summary, summary_text),
+        permissions,
         vec![index_path, SMOKE_PLAN_FINGERPRINTS_FILE, warning_path],
     )
 }
@@ -1427,6 +1431,7 @@ fn finish_metadata_outputs(
     index: &ArtifactIndex,
     receipt_path: Option<PathBuf>,
     (summary_path, summary): (&'static str, String),
+    permissions: receipt::OutputPermissions,
     mut emitted: Vec<&str>,
 ) -> Result<()> {
     if !index.dry_run {
@@ -1440,11 +1445,15 @@ fn finish_metadata_outputs(
         })?;
         emitted.push(meta);
     }
-    receipt::publish_summary(&output_root.join(summary_path), &summary)?;
+    receipt::publish_summary(
+        &output_root.join(summary_path),
+        &summary,
+        permissions.summary,
+    )?;
     emitted.push(summary_path);
     if let Some(path) = receipt_path {
         let result = receipt::build(output_root, index.dry_run, &emitted)
-            .and_then(|receipt| receipt::publish(&path, &receipt));
+            .and_then(|receipt| receipt::publish(&path, &receipt, permissions.receipt));
         if let Err(error) = result {
             fs::remove_file(output_root.join(summary_path)).map_err(|cleanup| {
                 GrokOzempicError::ArtifactValidation(format!(
