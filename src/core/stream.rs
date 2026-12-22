@@ -1868,8 +1868,7 @@ mod tests {
         let conversion = match ["AI_OZEMPIC_DISSECT_RUN", "GROK_OZEMPIC_DISSECT_RUN"]
             .into_iter()
             .find_map(|key| {
-                std::env::var(key)
-                    .ok()
+                std::env::var_os(key)
                     .filter(|s| !s.is_empty())
                     .map(|value| (key, value))
             }) {
@@ -1889,7 +1888,7 @@ mod tests {
                     )
                 })
             }
-            // Unset, empty, or non-UTF-8: fall back to the conventional
+            // Unset or empty: fall back to the conventional
             // location under HOME and skip quietly if it is not mounted.
             _ => {
                 let Some(home) = std::env::var("HOME").ok() else {
