@@ -1290,6 +1290,27 @@ fn planned_warnings() -> Vec<WarningRecord> {
     ]
 }
 
+const ARTIFACT_META_FILE: &str = "artifact.saaq-g1-v0.meta";
+
+fn preflight_receipted_writes(output_root: &Path, dry_run: bool, files: &[&str]) -> Result<()> {
+    let shared_metadata = (!dry_run).then_some(ARTIFACT_META_FILE);
+    for name in files.iter().copied().chain(shared_metadata) {
+        let path = output_root.join(name);
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(AiOzempicError::ArtifactValidation(format!(
+                    "receipt output destination is a symlink: {}",
+                    path.display()
+                )));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
+}
+
 fn write_conversion_outputs(
     output_root: &Path,
     manifest_path: &Path,
@@ -1303,6 +1324,10 @@ fn write_conversion_outputs(
     let manifest = "manifest.used.json";
     let index_path = "artifact.index.json";
     let warning_path = "warnings.json";
+    let emitted = [manifest, index_path, PLAN_FINGERPRINTS_FILE, warning_path];
+    if emit_receipt {
+        preflight_receipted_writes(output_root, index.dry_run, &emitted)?;
+    }
     let summary = "conversion.summary.md";
     let summary_text = conversion_summary(index);
     let index_file = output_root.join(index_path);
@@ -1334,7 +1359,7 @@ fn write_conversion_outputs(
         emit_receipt.then_some(receipt_path),
         (summary, summary_text),
         permissions,
-        vec![manifest, index_path, PLAN_FINGERPRINTS_FILE, warning_path],
+        emitted.to_vec(),
     )
 }
 
@@ -1349,6 +1374,10 @@ fn write_smoke_outputs(
     let receipt_path = output_root.join("smoke.receipt.json");
     let index_path = "smoke.index.json";
     let warning_path = "smoke.warnings.json";
+    let emitted = [index_path, SMOKE_PLAN_FINGERPRINTS_FILE, warning_path];
+    if emit_receipt {
+        preflight_receipted_writes(output_root, index.dry_run, &emitted)?;
+    }
     let summary = "smoke.summary.md";
     let summary_text = smoke_summary(index);
     let index_file = output_root.join(index_path);
@@ -1379,7 +1408,7 @@ fn write_smoke_outputs(
         emit_receipt.then_some(receipt_path),
         (summary, summary_text),
         permissions,
-        vec![index_path, SMOKE_PLAN_FINGERPRINTS_FILE, warning_path],
+        emitted.to_vec(),
     )
 }
 
@@ -1428,7 +1457,7 @@ fn finish_metadata_outputs(
     mut emitted: Vec<&str>,
 ) -> Result<()> {
     if !index.dry_run {
-        let meta = "artifact.saaq-g1-v0.meta";
+        let meta = ARTIFACT_META_FILE;
         let meta_path = output_root.join(meta);
         fs::write(&meta_path, artifact_meta(index)).map_err(|error| {
             AiOzempicError::ArtifactValidation(format!(
