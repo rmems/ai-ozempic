@@ -1289,6 +1289,7 @@ fn write_conversion_outputs(
     emit_receipt: bool,
 ) -> Result<()> {
     fs::create_dir_all(output_root)?;
+    receipt::guard_shared_metadata(index.dry_run, &output_root.join("smoke.receipt.json"))?;
     let receipt_path = output_root.join("artifact.receipt.json");
     receipt::invalidate(&receipt_path)?;
     let manifest = "manifest.used.json";
@@ -1307,7 +1308,7 @@ fn write_conversion_outputs(
     finish_metadata_outputs(
         output_root,
         index,
-        emit_receipt.then_some((receipt_path, "conversion.saaq-g1-v0.meta")),
+        emit_receipt.then_some(receipt_path),
         vec![
             manifest,
             index_path,
@@ -1325,6 +1326,7 @@ fn write_smoke_outputs(
     emit_receipt: bool,
 ) -> Result<()> {
     fs::create_dir_all(output_root)?;
+    receipt::guard_shared_metadata(index.dry_run, &output_root.join("artifact.receipt.json"))?;
     let receipt_path = output_root.join("smoke.receipt.json");
     receipt::invalidate(&receipt_path)?;
     let index_path = "smoke.index.json";
@@ -1341,7 +1343,7 @@ fn write_smoke_outputs(
     finish_metadata_outputs(
         output_root,
         index,
-        emit_receipt.then_some((receipt_path, "smoke.saaq-g1-v0.meta")),
+        emit_receipt.then_some(receipt_path),
         vec![
             index_path,
             SMOKE_PLAN_FINGERPRINTS_FILE,
@@ -1354,17 +1356,15 @@ fn write_smoke_outputs(
 fn finish_metadata_outputs(
     output_root: &Path,
     index: &ArtifactIndex,
-    receipt_output: Option<(PathBuf, &'static str)>,
+    receipt_path: Option<PathBuf>,
     mut emitted: Vec<&str>,
 ) -> Result<()> {
     if !index.dry_run {
-        let meta = receipt_output
-            .as_ref()
-            .map_or("artifact.saaq-g1-v0.meta", |(_, meta)| *meta);
+        let meta = "artifact.saaq-g1-v0.meta";
         fs::write(output_root.join(meta), artifact_meta(index))?;
         emitted.push(meta);
     }
-    if let Some((path, _)) = receipt_output {
+    if let Some(path) = receipt_path {
         let receipt = receipt::build(output_root, index.dry_run, &emitted)?;
         write_json(path, &receipt)?;
     }

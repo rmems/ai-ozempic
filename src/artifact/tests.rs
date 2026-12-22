@@ -103,7 +103,17 @@ fn portable_artifact_receipt_smoke_labels_metadata_only_output() {
     let path = dir.join("smoke.receipt.json");
     smoke_grok1(options()).expect("ordinary smoke output");
     assert!(!path.exists());
-    convert_grok1_with_receipt(ConvertOptions {
+    smoke_grok1_with_receipt(options()).expect("smoke receipt");
+    let receipt = verify_artifact_receipt(&path).expect("verify smoke outputs");
+    assert!(!receipt.dry_run);
+    assert_eq!(receipt.model_payload, ModelPayloadStatus::Absent);
+    let meta = receipt
+        .files
+        .iter()
+        .find(|file| file.path == "artifact.saaq-g1-v0.meta")
+        .expect("receipt includes actual .meta output");
+    assert!(meta.byte_count > 0);
+    let error = convert_grok1_with_receipt(ConvertOptions {
         checkpoint: None,
         manifest: &manifest,
         output_root: &dir,
@@ -112,19 +122,13 @@ fn portable_artifact_receipt_smoke_labels_metadata_only_output() {
         protect_norms: true,
         dry_run: false,
     })
-    .expect("conversion receipt");
-    smoke_grok1_with_receipt(options()).expect("smoke receipt");
-    verify_artifact_receipt(&dir.join("artifact.receipt.json"))
-        .expect("smoke output must not invalidate conversion receipt");
-    let receipt = verify_artifact_receipt(&path).expect("verify smoke outputs");
-    assert!(!receipt.dry_run);
-    assert_eq!(receipt.model_payload, ModelPayloadStatus::Absent);
-    let meta = receipt
-        .files
-        .iter()
-        .find(|file| file.path == "smoke.saaq-g1-v0.meta")
-        .expect("receipt includes actual .meta output");
-    assert!(meta.byte_count > 0);
+    .expect_err("conversion would overwrite smoke metadata");
+    assert!(
+        error
+            .to_string()
+            .contains("writing shared metadata would invalidate")
+    );
+    verify_artifact_receipt(&path).expect("existing receipt survives rejected conversion");
     fs::remove_file(dir.join(&meta.path)).expect("remove metadata output");
     assert!(verify_artifact_receipt(&path).is_err());
     smoke_grok1(options()).expect("rerun with receipt disabled");
@@ -132,8 +136,6 @@ fn portable_artifact_receipt_smoke_labels_metadata_only_output() {
         !path.exists(),
         "ordinary reruns invalidate the prior receipt"
     );
-    verify_artifact_receipt(&dir.join("artifact.receipt.json"))
-        .expect("ordinary smoke reruns preserve the conversion receipt");
 }
 
 #[test]

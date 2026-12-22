@@ -39,6 +39,16 @@ pub struct ArtifactReceiptFile {
     pub sha256: String,
 }
 
+pub(super) fn guard_shared_metadata(dry_run: bool, other_receipt: &Path) -> Result<()> {
+    if dry_run || !other_receipt.try_exists()? || read_receipt(other_receipt)?.dry_run {
+        return Ok(());
+    }
+    Err(invalid(format!(
+        "writing shared metadata would invalidate {}; choose another output directory",
+        other_receipt.display()
+    )))
+}
+
 pub(super) fn invalidate(path: &Path) -> Result<()> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
