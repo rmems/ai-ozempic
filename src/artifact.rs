@@ -1290,9 +1290,7 @@ fn write_conversion_outputs(
 ) -> Result<()> {
     fs::create_dir_all(output_root)?;
     let receipt_path = output_root.join("artifact.receipt.json");
-    if emit_receipt {
-        receipt::invalidate(&receipt_path)?;
-    }
+    receipt::invalidate(&receipt_path)?;
     let manifest = "manifest.used.json";
     let index_path = "artifact.index.json";
     let warning_path = "warnings.json";
@@ -1328,9 +1326,7 @@ fn write_smoke_outputs(
 ) -> Result<()> {
     fs::create_dir_all(output_root)?;
     let receipt_path = output_root.join("smoke.receipt.json");
-    if emit_receipt {
-        receipt::invalidate(&receipt_path)?;
-    }
+    receipt::invalidate(&receipt_path)?;
     let index_path = "smoke.index.json";
     let warning_path = "smoke.warnings.json";
     let summary = "smoke.summary.md";
@@ -1653,6 +1649,13 @@ mod tests {
         assert!(meta.byte_count > 0);
         fs::remove_file(dir.join(&meta.path)).expect("remove metadata output");
         assert!(verify_artifact_receipt(&path).is_err());
+        smoke_grok1(options()).expect("rerun with receipt disabled");
+        assert!(
+            !path.exists(),
+            "ordinary reruns invalidate the prior receipt"
+        );
+        verify_artifact_receipt(&dir.join("artifact.receipt.json"))
+            .expect("ordinary smoke reruns preserve the conversion receipt");
     }
 
     #[test]

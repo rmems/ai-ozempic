@@ -65,6 +65,7 @@ pub(super) fn build(root: &Path, dry_run: bool, emitted: &[&str]) -> Result<Arti
 ///
 /// Paths are relative to the directory containing the receipt. Verification
 /// checks the recorded bytes, with no claim about model weights or fidelity.
+/// Use a trusted directory with no concurrent writers while verifying.
 pub fn verify_artifact_receipt(receipt_path: &Path) -> Result<ArtifactReceipt> {
     let bytes = fs::read(receipt_path)?;
     let receipt: ArtifactReceipt = serde_json::from_slice(&bytes).map_err(|e| {
@@ -105,8 +106,8 @@ pub fn verify_artifact_receipt(receipt_path: &Path) -> Result<ArtifactReceipt> {
 }
 
 fn measure(root: &Path, relative: &str) -> Result<ArtifactReceiptFile> {
-    // V1 emitters only write ASCII basenames. Apply the same rules on Windows
-    // and Unix so a receipt cannot redirect a verifier outside its directory.
+    // V1 emitters only write ASCII basenames. Reject lexical traversal on both
+    // Windows and Unix. The verifier requires a stable directory during reads.
     if relative.is_empty()
         || relative.starts_with('.')
         || relative.ends_with('.')
