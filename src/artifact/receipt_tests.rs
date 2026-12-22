@@ -215,6 +215,11 @@ fn portable_artifact_receipt_recovers_missing_index_and_preserves_edited_summary
     fs::remove_file(&index).unwrap();
     smoke(1).expect("recognize the previous block summary from its receipt");
     verify_artifact_receipt(&receipt_path).unwrap();
+    let mut edited: ArtifactIndex = serde_json::from_slice(&fs::read(&index).unwrap()).unwrap();
+    edited.tensor_count += 1;
+    write_json(index.clone(), &edited).unwrap();
+    smoke(0).expect("use the receipt when a parseable prior index was edited");
+    verify_artifact_receipt(&receipt_path).unwrap();
     fs::write(&index, b"{").unwrap();
     smoke(2).expect("recognize the previous summary despite an incomplete index");
     verify_artifact_receipt(&receipt_path).unwrap();

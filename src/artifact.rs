@@ -1391,7 +1391,9 @@ fn recognize_previous_summary(
 ) -> Result<()> {
     let existing = fs::read(path)?;
     let recognized = match read_previous_index(index_path)? {
-        Some(index) => existing == render(&index).as_bytes(),
+        Some(index) => {
+            existing == render(&index).as_bytes() || receipt::records_file(receipt_path, path)?
+        }
         None => {
             existing == incoming_summary.as_bytes() || receipt::records_file(receipt_path, path)?
         }
