@@ -159,6 +159,9 @@ writes finish in a trusted directory.
 A previous index must be readable if its summary is still present. A matching
 receipt can identify the summary when the index is missing or malformed.
 If access is denied, restore access or use a fresh output directory.
+On Unix, if a retry finds the prior index but neither summary nor receipt,
+it creates owner-only replacements because the old permissions are unknown.
+
 Model fidelity evaluation stays with Magere Brug.
 
 

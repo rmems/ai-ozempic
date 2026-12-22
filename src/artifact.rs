@@ -1305,19 +1305,24 @@ fn write_conversion_outputs(
     let warning_path = "warnings.json";
     let summary = "conversion.summary.md";
     let summary_text = conversion_summary(index);
-    let permissions =
-        receipt::clear_previous_output(&receipt_path, &output_root.join(summary), |path| {
+    let index_file = output_root.join(index_path);
+    let permissions = receipt::clear_previous_output(
+        &receipt_path,
+        &output_root.join(summary),
+        &index_file,
+        |path| {
             recognize_previous_summary(
                 path,
-                &output_root.join(index_path),
+                &index_file,
                 &receipt_path,
                 &summary_text,
                 conversion_summary,
             )
-        })?;
+        },
+    )?;
 
     fs::copy(manifest_path, output_root.join(manifest))?;
-    write_json(output_root.join(index_path), index)?;
+    write_json(index_file, index)?;
     write_json(
         output_root.join(PLAN_FINGERPRINTS_FILE),
         &plan_fingerprint_map(index),
@@ -1346,18 +1351,23 @@ fn write_smoke_outputs(
     let warning_path = "smoke.warnings.json";
     let summary = "smoke.summary.md";
     let summary_text = smoke_summary(index);
-    let permissions =
-        receipt::clear_previous_output(&receipt_path, &output_root.join(summary), |path| {
+    let index_file = output_root.join(index_path);
+    let permissions = receipt::clear_previous_output(
+        &receipt_path,
+        &output_root.join(summary),
+        &index_file,
+        |path| {
             recognize_previous_summary(
                 path,
-                &output_root.join(index_path),
+                &index_file,
                 &receipt_path,
                 &summary_text,
                 smoke_summary,
             )
-        })?;
+        },
+    )?;
 
-    write_json(output_root.join(index_path), index)?;
+    write_json(index_file, index)?;
     write_json(
         output_root.join(SMOKE_PLAN_FINGERPRINTS_FILE),
         &plan_fingerprint_map(index),

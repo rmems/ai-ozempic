@@ -266,12 +266,24 @@ fn portable_artifact_receipt_rerun_keeps_private_files_private() {
     }
     smoke().unwrap();
     verify_artifact_receipt(&paths[1]).unwrap();
-    for path in paths {
-        assert_eq!(
-            fs::metadata(path).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
-    }
+    let check_modes = || {
+        for path in &paths {
+            assert_eq!(
+                fs::metadata(path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+    };
+    check_modes();
+    let warnings = dir.path().join("smoke.warnings.json");
+    fs::remove_file(&warnings).unwrap();
+    fs::create_dir(&warnings).unwrap();
+    smoke().expect_err("failure after clearing the previous outputs");
+    assert!(paths.iter().all(|path| !path.exists()));
+    fs::remove_dir(&warnings).unwrap();
+    smoke().unwrap();
+    verify_artifact_receipt(&paths[1]).unwrap();
+    check_modes();
 }
 
 #[test]

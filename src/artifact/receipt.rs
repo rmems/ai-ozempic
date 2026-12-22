@@ -81,10 +81,23 @@ fn check_previous(
 pub(super) fn clear_previous_output(
     receipt_path: &Path,
     summary_path: &Path,
+    index_path: &Path,
     recognize_summary: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<OutputPermissions> {
     let receipt = check_previous(receipt_path, |path| read_receipt(path).map(|_| ()))?;
     let summary = check_previous(summary_path, recognize_summary)?;
+    // An interrupted run can leave its index after invalidating both files.
+    // Their old modes are unknown. Do not broaden access on the retry.
+    #[cfg(unix)]
+    if receipt.is_none() && summary.is_none() && index_path.try_exists()? {
+        use std::os::unix::fs::PermissionsExt;
+        return Ok(OutputPermissions {
+            summary: Some(fs::Permissions::from_mode(0o600)),
+            receipt: Some(fs::Permissions::from_mode(0o600)),
+        });
+    }
+    #[cfg(not(unix))]
+    let _ = index_path;
     if receipt.is_some() {
         fs::remove_file(receipt_path)?;
     }
