@@ -1,8 +1,8 @@
 //! `artifacts` subcommands: generate / validate xai-dissect reports.
 
+use ai_ozempic::reports;
+use ai_ozempic::reports::schema::ArtifactIR;
 use clap::Subcommand;
-use grok_ozempic::reports;
-use grok_ozempic::reports::schema::ArtifactIR;
 use std::path::{Component, Path, PathBuf};
 
 #[derive(Subcommand)]
@@ -136,11 +136,9 @@ fn load_manifest_ir(
     actual_shards: Option<usize>,
 ) -> anyhow::Result<ArtifactIR> {
     let manifest_bytes = std::fs::read(manifest)?;
-    let dissect_manifest = grok_ozempic::parse_manifest_bytes(
-        &manifest_bytes,
-        manifest.to_str().unwrap_or("manifest"),
-    )
-    .map_err(|e| anyhow::anyhow!("Failed to parse manifest: {}", e))?;
+    let dissect_manifest =
+        ai_ozempic::parse_manifest_bytes(&manifest_bytes, manifest.to_str().unwrap_or("manifest"))
+            .map_err(|e| anyhow::anyhow!("Failed to parse manifest: {}", e))?;
 
     let scan = match inventory {
         Some(path) => Some(
@@ -252,9 +250,9 @@ fn is_xai_tensor_shard_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use grok_ozempic::GROK1_BASELINE_JSON;
-    use grok_ozempic::core::stream::GROK1_BLOCK_COUNT;
-    use grok_ozempic::types::{
+    use ai_ozempic::GROK1_BASELINE_JSON;
+    use ai_ozempic::core::stream::GROK1_BLOCK_COUNT;
+    use ai_ozempic::types::{
         GROK1_BLOCK_SLOTS, GROK1_HIDDEN_DIM, GROK1_TENSOR_F32, GROK1_TENSOR_INT8,
         GROK1_TENSOR_QUANT, GROK1_TENSOR_TOTAL, GROK1_TENSOR_TOTAL_BYTES,
         GROK1_TENSOR_TOTAL_ELEMENTS, GROK1_VOCAB_SIZE,
@@ -284,7 +282,7 @@ mod tests {
         path
     }
 
-    fn slot_json(slot: &grok_ozempic::types::BlockSlot) -> String {
+    fn slot_json(slot: &ai_ozempic::types::BlockSlot) -> String {
         let (role, dtype) = if slot.is_int8 {
             ("quant_weight", "i8")
         } else {

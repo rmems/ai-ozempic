@@ -34,7 +34,7 @@ use crate::{
             TENSOR_TERNARY, TensorRowStats,
         },
     },
-    error::{GrokOzempicError, Result},
+    error::{AiOzempicError, Result},
     types::{QuantizationConfig, QuantizationInputFormat, TensorPrecision},
 };
 
@@ -91,21 +91,22 @@ pub fn append_grok1_arch_metadata(meta: &mut BTreeMap<String, PackMetaValue>) {
 
 /// Environment variable consulted when [`QuantizationConfig::manifest_path`]
 /// is `None`.
-pub const MANIFEST_ENV_VAR: &str = "GROK_OZEMPIC_MANIFEST";
+pub const MANIFEST_ENV_VAR: &str = "AI_OZEMPIC_MANIFEST";
 
-/// Path from `GROK_OZEMPIC_MANIFEST`, or a test-only override.
+/// First nonempty UTF-8 manifest path, preferring `AI_OZEMPIC_MANIFEST`
+/// over the legacy `GROK_OZEMPIC_MANIFEST`.
 ///
 /// Under `cfg(test)`, unit tests inject a path (or force unset) via
 /// `test_manifest_env` so they never call process-wide `set_var` /
 /// `remove_var` (unsafe on Unix when other threads may read the env).
-fn manifest_env_path() -> Option<String> {
+pub fn manifest_env_path() -> Option<String> {
     #[cfg(test)]
     if let Some(forced) = test_manifest_env::current() {
         return forced;
     }
-    std::env::var(MANIFEST_ENV_VAR)
-        .ok()
-        .filter(|s| !s.is_empty())
+    [MANIFEST_ENV_VAR, "GROK_OZEMPIC_MANIFEST"]
+        .into_iter()
+        .find_map(|key| std::env::var(key).ok().filter(|s| !s.is_empty()))
 }
 
 /// Resolve the xai-dissect manifest that governs this `run_quantization`
@@ -114,7 +115,7 @@ fn manifest_env_path() -> Option<String> {
 /// Precedence (first hit wins, errors bubble; no silent fallthrough):
 ///
 /// 1. [`QuantizationConfig::manifest_path`] (explicit caller override).
-/// 2. `GROK_OZEMPIC_MANIFEST` environment variable.
+/// 2. `AI_OZEMPIC_MANIFEST`, then the legacy `GROK_OZEMPIC_MANIFEST` environment variable.
 /// 3. Embedded Grok-1 baseline via [`embedded_grok1_baseline`], but
 ///    **only** when [`QuantizationConfig::use_embedded_baseline`] is
 ///    `true`. This is opt-in so upgrading from phase 1 does not
@@ -202,7 +203,7 @@ fn maybe_warn_router_patterns_deprecated(
 ) {
     if should_warn_router_patterns_deprecated(manifest, config) {
         eprintln!(
-            "grok-ozempic: router_patterns is set alongside an xai-dissect manifest; \
+            "ai-ozempic: router_patterns is set alongside an xai-dissect manifest; \
              the manifest wins and router_patterns is ignored (deprecated)."
         );
     }
@@ -286,7 +287,7 @@ pub fn run_quantization(config: &QuantizationConfig) -> Result<Vec<ShardStats>> 
         QuantizationInputFormat::Safetensors => {
             let shards = collect_safetensor_shards(&config.input_dir)?;
             if shards.is_empty() {
-                return Err(GrokOzempicError::InvalidConfig(format!(
+                return Err(AiOzempicError::InvalidConfig(format!(
                     "no .safetensors files found in '{}'",
                     config.input_dir
                 )));
@@ -296,7 +297,7 @@ pub fn run_quantization(config: &QuantizationConfig) -> Result<Vec<ShardStats>> 
         QuantizationInputFormat::NpyDir => {
             let paths = collect_npy_files(&config.input_dir)?;
             if paths.is_empty() {
-                return Err(GrokOzempicError::InvalidConfig(format!(
+                return Err(AiOzempicError::InvalidConfig(format!(
                     "no .npy files found in '{}'",
                     config.input_dir
                 )));
@@ -306,7 +307,7 @@ pub fn run_quantization(config: &QuantizationConfig) -> Result<Vec<ShardStats>> 
     };
 
     if manifest.is_empty() {
-        return Err(GrokOzempicError::InvalidConfig(
+        return Err(AiOzempicError::InvalidConfig(
             "no quantizable tensors found (all skipped as unsupported dtype?)".into(),
         ));
     }
@@ -329,7 +330,10 @@ pub fn run_quantization(config: &QuantizationConfig) -> Result<Vec<ShardStats>> 
         .collect();
 
     let mut metadata: BTreeMap<String, PackMetaValue> = BTreeMap::new();
-    metadata.insert("oz.name".into(), PackMetaValue::Str("grok-ozempic".into()));
+    metadata.insert(
+        "oz.name".into(),
+        PackMetaValue::Str(env!("CARGO_PKG_NAME").into()),
+    );
     // Provenance twin of the binary OZ1_VERSION. Both move to 3 together: the
     // binary field gates the layout, this one records it for anything reading
     // metadata only (GH #65).
@@ -379,7 +383,7 @@ pub fn run_quantization(config: &QuantizationConfig) -> Result<Vec<ShardStats>> 
     }
     append_grok1_arch_metadata(&mut metadata);
 
-    let out_file = File::create(&config.output_path).map_err(GrokOzempicError::Io)?;
+    let out_file = File::create(&config.output_path).map_err(AiOzempicError::Io)?;
     let mut out_writer = BufWriter::new(out_file);
 
     let mut stream = PackStreamWriter::begin(&mut out_writer, &metadata, &headers)?;
@@ -427,7 +431,7 @@ pub fn run_quantization(config: &QuantizationConfig) -> Result<Vec<ShardStats>> 
     }
 
     stream.finalize()?;
-    out_writer.flush().map_err(GrokOzempicError::Io)?;
+    out_writer.flush().map_err(AiOzempicError::Io)?;
 
     Ok(all_stats)
 }
@@ -461,13 +465,9 @@ fn quantize_safetensors_entry(
     entry: &ManifestEntry,
     _config: &QuantizationConfig,
 ) -> Result<QuantizedPayload> {
-    let file = File::open(&entry.source_path).map_err(GrokOzempicError::Io)?;
-    let mmap = unsafe {
-        MmapOptions::new()
-            .map(&file)
-            .map_err(GrokOzempicError::Io)?
-    };
-    let tensors = SafeTensors::deserialize(&mmap).map_err(GrokOzempicError::Safetensors)?;
+    let file = File::open(&entry.source_path).map_err(AiOzempicError::Io)?;
+    let mmap = unsafe { MmapOptions::new().map(&file).map_err(AiOzempicError::Io)? };
+    let tensors = SafeTensors::deserialize(&mmap).map_err(AiOzempicError::Safetensors)?;
     let view = tensors.tensor(&entry.tensor_name)?;
 
     let dtype = parse_safetensors_dtype(view.dtype());
@@ -476,7 +476,7 @@ fn quantize_safetensors_entry(
         // (see grok1_inventory.rs:NOTE and structural-manifest.json _i8_streaming_note); they arrive
         // via artifact wrapping (OperationKind::WrapExistingQuantized), not this float-only stream path.
         // Kilo agent xAI/Grok Build 0.1 addressing Codex P1 on PR #26.
-        return Err(GrokOzempicError::InvalidConfig(format!(
+        return Err(AiOzempicError::InvalidConfig(format!(
             "tensor {} has unsupported dtype",
             entry.tensor_name
         )));
@@ -492,7 +492,7 @@ fn quantize_npy_entry(
     let npy = MmapNpy::map_path(&entry.source_path)?;
     let dtype = npy_dtype_to_source(npy.dtype());
     if dtype == SourceDtype::Other {
-        return Err(GrokOzempicError::InvalidConfig(format!(
+        return Err(AiOzempicError::InvalidConfig(format!(
             "npy {} has unsupported descr",
             entry.source_path.display()
         )));
@@ -593,7 +593,7 @@ fn classify_and_decide(
     if matches!(class, TensorClass::Default)
         && dissect_manifest.is_some_and(|m| m.unmatched_tensors_fail_closed())
     {
-        return Err(GrokOzempicError::ManifestV2UnmatchedTensor { name: name.into() });
+        return Err(AiOzempicError::ManifestV2UnmatchedTensor { name: name.into() });
     }
     let (precision, gif_threshold) = precision_decide(name, &class, dissect_manifest, config)?;
     Ok((class, precision, gif_threshold))
@@ -606,13 +606,9 @@ fn build_manifest_safetensors(
 ) -> Result<Vec<ManifestEntry>> {
     let mut v = Vec::new();
     for shard in shards {
-        let file = File::open(shard).map_err(GrokOzempicError::Io)?;
-        let mmap = unsafe {
-            MmapOptions::new()
-                .map(&file)
-                .map_err(GrokOzempicError::Io)?
-        };
-        let tensors = SafeTensors::deserialize(&mmap).map_err(GrokOzempicError::Safetensors)?;
+        let file = File::open(shard).map_err(AiOzempicError::Io)?;
+        let mmap = unsafe { MmapOptions::new().map(&file).map_err(AiOzempicError::Io)? };
+        let tensors = SafeTensors::deserialize(&mmap).map_err(AiOzempicError::Safetensors)?;
         // Sort by tensor name before building entries (GH #115).
         //
         // `SafeTensors::tensors()` walks `Metadata::index_map`, a
@@ -651,7 +647,7 @@ fn build_manifest_npy(
         let npy = MmapNpy::map_path(path)?;
         let dtype = npy_dtype_to_source(npy.dtype());
         let stem = path.file_stem().and_then(|s| s.to_str()).ok_or_else(|| {
-            GrokOzempicError::InvalidConfig(format!("bad npy filename: {}", path.display()))
+            AiOzempicError::InvalidConfig(format!("bad npy filename: {}", path.display()))
         })?;
         let tensor_name = npy_stem_to_tensor_name(stem);
         let shape: Vec<u64> = npy.shape().iter().map(|&d| d as u64).collect();
@@ -716,7 +712,7 @@ fn push_classified_entry(
 
 fn collect_safetensor_shards(dir: &str) -> Result<Vec<PathBuf>> {
     let mut paths: Vec<PathBuf> = fs::read_dir(dir)
-        .map_err(GrokOzempicError::Io)?
+        .map_err(AiOzempicError::Io)?
         .filter_map(|e| e.ok())
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|ext| ext == "safetensors"))
@@ -727,7 +723,7 @@ fn collect_safetensor_shards(dir: &str) -> Result<Vec<PathBuf>> {
 
 fn collect_npy_files(dir: &str) -> Result<Vec<PathBuf>> {
     let mut paths: Vec<PathBuf> = fs::read_dir(dir)
-        .map_err(GrokOzempicError::Io)?
+        .map_err(AiOzempicError::Io)?
         .filter_map(|e| e.ok())
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|ext| ext == "npy"))
@@ -930,7 +926,7 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let p = std::env::temp_dir().join(format!("grok-ozempic-stream-{tag}-{pid}-{nanos}"));
+        let p = std::env::temp_dir().join(format!("ai-ozempic-stream-{tag}-{pid}-{nanos}"));
         std::fs::create_dir_all(&p).unwrap();
         p
     }
@@ -1060,7 +1056,7 @@ mod tests {
 
     #[test]
     fn collect_shards_nonexistent_dir() {
-        let result = collect_safetensor_shards("/tmp/nonexistent_grok_ozempic_dir_xyz");
+        let result = collect_safetensor_shards("/tmp/nonexistent_ai_ozempic_dir_xyz");
         assert!(result.is_err());
     }
 
@@ -1210,11 +1206,11 @@ mod tests {
         let b = goz1_bytes(&out_b);
         assert_eq!(
             a, b,
-            "explicit manifest_path must win over GROK_OZEMPIC_MANIFEST"
+            "explicit manifest_path must win over AI_OZEMPIC_MANIFEST"
         );
     }
 
-    /// `GROK_OZEMPIC_MANIFEST` is honored when no explicit path is set
+    /// `AI_OZEMPIC_MANIFEST` is honored when no explicit path is set
     /// (and changes classification versus the no-manifest legacy path).
     #[test]
     fn env_var_manifest_is_resolved_when_no_explicit_path() {
@@ -1443,7 +1439,7 @@ mod tests {
         let err = run_quantization(&config)
             .expect_err("V1-named input under a V2 manifest must fail closed");
         match err {
-            GrokOzempicError::ManifestV2UnmatchedTensor { ref name } => {
+            AiOzempicError::ManifestV2UnmatchedTensor { ref name } => {
                 assert_eq!(name, "blk.0.moe_gate.weight");
             }
             other => panic!("expected ManifestV2UnmatchedTensor, got {other:?}"),
@@ -1484,7 +1480,7 @@ mod tests {
         let err = run_quantization(&config)
             .expect_err("legacy name under an HF MoE manifest must fail closed");
         match err {
-            GrokOzempicError::ManifestV2UnmatchedTensor { ref name } => {
+            AiOzempicError::ManifestV2UnmatchedTensor { ref name } => {
                 assert_eq!(name, "blk.0.moe_gate.weight");
             }
             other => panic!("expected ManifestV2UnmatchedTensor, got {other:?}"),
@@ -1509,7 +1505,7 @@ mod tests {
         let err = run_quantization(&config)
             .expect_err("unmatched Other-dtype name under V2 must fail closed");
         match err {
-            GrokOzempicError::ManifestV2UnmatchedTensor { ref name } => {
+            AiOzempicError::ManifestV2UnmatchedTensor { ref name } => {
                 assert_eq!(name, "blk.0.moe_gate.weight");
             }
             other => panic!("expected ManifestV2UnmatchedTensor, got {other:?}"),
@@ -1666,7 +1662,7 @@ mod tests {
         let err = run_quantization(&config)
             .expect_err("V1-named safetensors input under a V2 manifest must fail closed");
         match err {
-            GrokOzempicError::ManifestV2UnmatchedTensor { ref name } => {
+            AiOzempicError::ManifestV2UnmatchedTensor { ref name } => {
                 assert_eq!(name, "blk.0.moe_gate.weight");
             }
             other => panic!("expected ManifestV2UnmatchedTensor, got {other:?}"),
@@ -1694,7 +1690,7 @@ mod tests {
         let err = run_quantization(&config)
             .expect_err("unmatched Other-dtype safetensors name under V2 must fail closed");
         match err {
-            GrokOzempicError::ManifestV2UnmatchedTensor { ref name } => {
+            AiOzempicError::ManifestV2UnmatchedTensor { ref name } => {
                 assert_eq!(name, "blk.0.moe_gate.weight");
             }
             other => panic!("expected ManifestV2UnmatchedTensor, got {other:?}"),
@@ -1724,7 +1720,7 @@ mod tests {
         let err = run_quantization(&config)
             .expect_err("a shard of only unsupported dtypes leaves nothing to pack");
         assert!(
-            matches!(err, GrokOzempicError::InvalidConfig(_)),
+            matches!(err, AiOzempicError::InvalidConfig(_)),
             "expected InvalidConfig for an all-skipped shard, got {err:?}"
         );
     }
@@ -1741,7 +1737,7 @@ mod tests {
         let err = run_quantization(&safetensors_config(&dir, &out))
             .expect_err("a directory with no .safetensors must be rejected");
         match err {
-            GrokOzempicError::InvalidConfig(ref msg) => {
+            AiOzempicError::InvalidConfig(ref msg) => {
                 assert!(
                     msg.contains("no .safetensors files found"),
                     "unexpected message: {msg}"
@@ -1751,7 +1747,7 @@ mod tests {
         }
     }
 
-    /// The `GROK_OZEMPIC_MANIFEST` env path accepts V2 structural
+    /// The `AI_OZEMPIC_MANIFEST` env path accepts V2 structural
     /// manifests too (same policy as the explicit `manifest_path`).
     #[test]
     fn v2_manifest_accepted_via_env_var() {
@@ -1767,7 +1763,7 @@ mod tests {
         assert_structural_fixture_stats(&stats);
     }
 
-    /// The two shapes `GROK_OZEMPIC_DISSECT_RUN` is written as in this repo.
+    /// The two shapes `AI_OZEMPIC_DISSECT_RUN` is written as in this repo.
     ///
     /// `scripts/block_pilot_goz1.sh:41`, `.claude/rules/goz1-pipeline.md` and
     /// `reports/grok-1-block-pilot/results.md:481` all export the **run root**
@@ -1789,7 +1785,7 @@ mod tests {
         None
     }
 
-    /// Both documented shapes of `GROK_OZEMPIC_DISSECT_RUN` resolve, and a
+    /// Both documented shapes of `AI_OZEMPIC_DISSECT_RUN` resolve, and a
     /// path that is neither resolves to `None` (which the oracle turns into a
     /// loud panic rather than a silent skip). Runs everywhere -- no mounted
     /// xai-dissect run required, which is the point: the resolution contract
@@ -1850,7 +1846,7 @@ mod tests {
     /// classify to an explicit rule of the in-tree structural manifest
     /// (routers/norms preserve, everything else ternary, zero Default).
     ///
-    /// `GROK_OZEMPIC_DISSECT_RUN` may be either the run root or the resolved
+    /// `AI_OZEMPIC_DISSECT_RUN` may be either the run root or the resolved
     /// run3 directory; both are accepted (GH #102).
     ///
     /// Skip policy, and the reason it is not uniform:
@@ -1864,12 +1860,19 @@ mod tests {
     #[test]
     fn run3_conversion_manifest_names_fully_classified() {
         const RUN3_SUBDIR: &str = "manifests/xai-grok-1-ckpt-0";
-        let conversion = match std::env::var("GROK_OZEMPIC_DISSECT_RUN") {
-            Ok(raw) if !raw.trim().is_empty() => {
+        let conversion = match ["AI_OZEMPIC_DISSECT_RUN", "GROK_OZEMPIC_DISSECT_RUN"]
+            .into_iter()
+            .find_map(|key| {
+                std::env::var(key)
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|value| (key, value))
+            }) {
+            Some((key, raw)) => {
                 let base = std::path::PathBuf::from(raw.trim());
                 resolve_run3_conversion_manifest(&base).unwrap_or_else(|| {
                     panic!(
-                        "GROK_OZEMPIC_DISSECT_RUN={} does not resolve to a run3 \
+                        "{key}={} does not resolve to a run3 \
                          conversion-manifest.json.\n  probed: {}\n  probed: {}\n\
                          Set it to either the xai-dissect run root or the \
                          {RUN3_SUBDIR} directory. Unset it to skip this oracle.",
@@ -1885,7 +1888,7 @@ mod tests {
             // location under HOME and skip quietly if it is not mounted.
             _ => {
                 let Some(home) = std::env::var("HOME").ok() else {
-                    eprintln!("skip: no GROK_OZEMPIC_DISSECT_RUN and no HOME");
+                    eprintln!("skip: no AI_OZEMPIC_DISSECT_RUN and no HOME");
                     return;
                 };
                 let base = std::path::PathBuf::from(home)

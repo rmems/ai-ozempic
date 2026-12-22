@@ -1,10 +1,10 @@
 [package]
-name = "grok-ozempic"
+name = "ai-ozempic"
 version = "0.3.0"
 edition = "2024"
 rust-version = "1.88"
-description = "SNN-logic quantization for Grok models — turning big model into spikes"
-repository = "https://github.com/rmems/grok-ozempic"
+description = "Out-of-core SNN quantization and GOZ1 packing with Grok-1 as the reference model"
+repository = "https://github.com/rmems/ai-ozempic"
 license = "Apache-2.0 OR MIT"
 keywords = ["snn", "spiking", "quantization", "moe", "grok"]
 categories = ["science", "algorithms"]
@@ -29,7 +29,7 @@ myelin = ["dep:myelin-accelerator"]
 cuda = ["myelin", "myelin-accelerator/cuda"]
 
 [[bin]]
-name = "grok-ozempic"
+name = "ai-ozempic"
 required-features = ["cli"]
 
 # Standalone crate when nested under a parent workspace (see parent Cargo.toml).

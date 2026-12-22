@@ -9,7 +9,7 @@ use std::path::Path;
 
 use memmap2::{Mmap, MmapOptions};
 
-use crate::error::{GrokOzempicError, Result};
+use crate::error::{AiOzempicError, Result};
 
 const NPY_MAGIC: &[u8; 6] = b"\x93NUMPY";
 
@@ -32,12 +32,8 @@ pub struct MmapNpy {
 
 impl MmapNpy {
     pub fn map_path(path: &Path) -> Result<Self> {
-        let file = std::fs::File::open(path).map_err(GrokOzempicError::Io)?;
-        let mmap = unsafe {
-            MmapOptions::new()
-                .map(&file)
-                .map_err(GrokOzempicError::Io)?
-        };
+        let file = std::fs::File::open(path).map_err(AiOzempicError::Io)?;
+        let mmap = unsafe { MmapOptions::new().map(&file).map_err(AiOzempicError::Io)? };
         let (dtype, shape, data_offset) = parse_npy_header(&mmap)?;
         Ok(Self {
             mmap,
@@ -63,12 +59,12 @@ impl MmapNpy {
 /// Parse NumPy `.npy` header prefix; returns `(dtype, shape, data_byte_offset)`.
 pub fn parse_npy_header(buf: &[u8]) -> Result<(NpyDtype, Vec<usize>, usize)> {
     if buf.len() < 10 {
-        return Err(GrokOzempicError::InvalidConfig(
+        return Err(AiOzempicError::InvalidConfig(
             "npy: file too small for header".into(),
         ));
     }
     if &buf[0..6] != NPY_MAGIC {
-        return Err(GrokOzempicError::InvalidConfig(
+        return Err(AiOzempicError::InvalidConfig(
             "npy: missing \\x93NUMPY magic".into(),
         ));
     }
@@ -80,29 +76,29 @@ pub fn parse_npy_header(buf: &[u8]) -> Result<(NpyDtype, Vec<usize>, usize)> {
         }
         2 => {
             if buf.len() < 12 {
-                return Err(GrokOzempicError::InvalidConfig("npy: truncated v2".into()));
+                return Err(AiOzempicError::InvalidConfig("npy: truncated v2".into()));
             }
             let hlen = u32::from_le_bytes([buf[8], buf[9], buf[10], buf[11]]) as usize;
             (hlen, 12)
         }
         _ => {
-            return Err(GrokOzempicError::InvalidConfig(format!(
+            return Err(AiOzempicError::InvalidConfig(format!(
                 "npy: unsupported version {major}"
             )));
         }
     };
     let header_end = header_start + header_len;
     if buf.len() < header_end {
-        return Err(GrokOzempicError::InvalidConfig(
+        return Err(AiOzempicError::InvalidConfig(
             "npy: header length exceeds file".into(),
         ));
     }
     let header_str = std::str::from_utf8(&buf[header_start..header_end])
-        .map_err(|_| GrokOzempicError::InvalidConfig("npy: header is not valid UTF-8".into()))?;
+        .map_err(|_| AiOzempicError::InvalidConfig("npy: header is not valid UTF-8".into()))?;
     let descr = parse_descr(header_str)
-        .ok_or_else(|| GrokOzempicError::InvalidConfig("npy: could not parse descr".into()))?;
+        .ok_or_else(|| AiOzempicError::InvalidConfig("npy: could not parse descr".into()))?;
     let shape = parse_shape(header_str)
-        .ok_or_else(|| GrokOzempicError::InvalidConfig("npy: could not parse shape".into()))?;
+        .ok_or_else(|| AiOzempicError::InvalidConfig("npy: could not parse shape".into()))?;
     ensure_npy_c_order(header_str)?;
     let dtype = npy_descr_to_dtype(descr);
     let preamble = header_start;
@@ -110,7 +106,7 @@ pub fn parse_npy_header(buf: &[u8]) -> Result<(NpyDtype, Vec<usize>, usize)> {
     let pad_to_64 = (64 - (total % 64)) % 64;
     let data_offset = total + pad_to_64;
     if buf.len() < data_offset {
-        return Err(GrokOzempicError::InvalidConfig(
+        return Err(AiOzempicError::InvalidConfig(
             "npy: file ends before data section".into(),
         ));
     }
@@ -145,7 +141,7 @@ fn ensure_npy_c_order(header: &str) -> Result<()> {
         };
         let rest = rest[colon + 1..].trim_start();
         if rest.starts_with("True") {
-            return Err(GrokOzempicError::InvalidConfig(
+            return Err(AiOzempicError::InvalidConfig(
                 "npy: fortran_order=True (column-major) is not supported; re-save with order='C'"
                     .into(),
             ));

@@ -1,8 +1,8 @@
-# grok-ozempic ↔ xai-dissect Artifact Compatibility Plan
+# ai-ozempic ↔ xai-dissect Artifact Compatibility Plan
 
 ## 1. Schema Contract & JSON/Intermediate Representation
 
-To ensure `grok-ozempic` produces artifacts structurally identical to `xai-dissect`, we define a strict internal intermediate representation (IR) that serializes natively to the expected markdown. 
+To ensure `ai-ozempic` produces artifacts structurally identical to `xai-dissect`, we define a strict internal intermediate representation (IR) that serializes natively to the expected markdown.
 
 ```rust
 // src/reports/schema.rs
@@ -76,7 +76,7 @@ pub struct StatsEntry {
 
 ## 2. Canonical Tensor Naming & Classification Rules
 
-Mapping `grok-ozempic` physical tensor states to `xai-dissect` logical artifact names:
+Mapping `ai-ozempic` physical tensor states to `xai-dissect` logical artifact names:
 
 | Physical/Logical Kind | Expected Artifact Name | Properties |
 | --- | --- | --- |
@@ -188,11 +188,11 @@ Reports must match the upstream headers precisely.
 To stay decoupled from the core quantization loop, we expose this via a new subcommand:
 
 ```bash
-grok-ozempic artifacts generate \
+ai-ozempic artifacts generate \
     --manifest path/to/dissect.json \
     --output-dir ./reports/grok-1-official__ckpt-0
 
-grok-ozempic artifacts validate \
+ai-ozempic artifacts validate \
     --report-dir ./reports/grok-1-official__ckpt-0
 ```
 
@@ -200,11 +200,11 @@ grok-ozempic artifacts validate \
 
 **Historical.** The Artifacts CLI, `src/reports` modules, validator, writer,
 detector, templates, schema, and tests listed below are already in tree
-(`src/bin/grok-ozempic/` + `src/reports/`). Kept as a landed record, not a
+(`src/bin/ai-ozempic/` + `src/reports/`). Kept as a landed record, not a
 todo. The `DryRunPlanner` contract in the next section is separately marked
 as already landed.
 
-- [x] 1. Add `clap` CLI entrypoint in `src/bin/grok-ozempic.rs` (or equivalent binary target) exposing the `artifacts` subcommand.
+- [x] 1. Add `clap` CLI entrypoint in `src/bin/ai-ozempic/main.rs` (or equivalent binary target) exposing the `artifacts` subcommand.
 - [x] 2. Create `src/reports/mod.rs` to expose the new reporting module.
 - [x] 3. Create `src/reports/schema.rs` with the `ArtifactManifest`, `Hyperparameters`, `RouterEntry`, and other structs defined in Section 1.
 - [x] 4. Create `src/reports/detector.rs` that validates the manifest envelope and constructs the constant-backed Grok-1 specification IR. It does **not** apply `preserve`, `ternary_candidates`, or `defaults` classification rules, and GOZ1-stream ingestion is not implemented by this CLI.
@@ -222,8 +222,8 @@ as already landed.
 Markdown inventory / routing reports (sections 5–8) are the xai-dissect-shaped
 artifact surface. Backend **planning** coverage is a separate, already-landed
 output from `DryRunPlanner` in [`src/core/dry_run.rs`](../src/core/dry_run.rs)
-([PR #25](https://github.com/rmems/grok-ozempic/pull/25), typed
-`OperationKind` in [#93](https://github.com/rmems/grok-ozempic/issues/93) /
+([PR #25](https://github.com/rmems/ai-ozempic/pull/25), typed
+`OperationKind` in [#93](https://github.com/rmems/ai-ozempic/issues/93) /
 PR #132).
 
 `DryRunPlanner::plan` walks `preserve` / `fp16` / `ternary_candidates` /

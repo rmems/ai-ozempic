@@ -1,14 +1,14 @@
 use half::f16;
 
 use crate::core::quantizer::{self, QuantizedTensor};
-use crate::error::{GrokOzempicError, Result};
+use crate::error::{AiOzempicError, Result};
 
 #[cfg(feature = "myelin")]
 const MYELIN_PACK_CHUNK_TRITS: usize = 16 * 1024;
 
 /// A deployable kernel backend that performs tensor quantization operations.
 ///
-/// `grok-ozempic` calls through this trait rather than invoking quantizer
+/// `ai-ozempic` calls through this trait rather than invoking quantizer
 /// functions directly. The two implementations are:
 ///
 /// - [`LocalBackend`] — delegates to the existing CPU quantizer in `quantizer.rs`.
@@ -86,7 +86,7 @@ impl BackendKernel for LocalBackend {
 ///
 /// With the `myelin` feature, [`BackendKernel::pack_ternary`] uses myelin's
 /// host-only GOZ1-compatible byte packer. The remaining methods return
-/// [`GrokOzempicError::BackendNotAvailable`] until the CUDA adapter is complete.
+/// [`AiOzempicError::BackendNotAvailable`] until the CUDA adapter is complete.
 pub struct MyelinBackend;
 
 impl MyelinBackend {
@@ -127,33 +127,33 @@ impl BackendKernel for MyelinBackend {
         #[cfg(not(feature = "myelin"))]
         {
             let _ = ternary;
-            Err(GrokOzempicError::BackendNotAvailable(
+            Err(AiOzempicError::BackendNotAvailable(
                 "myelin feature is not enabled; use LocalBackend for CPU fallback".into(),
             ))
         }
     }
 
     fn quantize_f32(&self, _weights: &[f32], _gif_threshold: f32) -> Result<QuantizedTensor> {
-        Err(GrokOzempicError::BackendNotAvailable(
+        Err(AiOzempicError::BackendNotAvailable(
             "myelin quantization is not yet integrated; use LocalBackend for CPU fallback".into(),
         ))
     }
 
     fn quantize_f16(&self, _weights: &[f16], _gif_threshold: f32) -> Result<QuantizedTensor> {
-        Err(GrokOzempicError::BackendNotAvailable(
+        Err(AiOzempicError::BackendNotAvailable(
             "myelin quantization is not yet integrated; use LocalBackend for CPU fallback".into(),
         ))
     }
 
     fn passthrough_f16(&self, _weights: &[f16]) -> Result<Vec<u8>> {
-        Err(GrokOzempicError::BackendNotAvailable(
+        Err(AiOzempicError::BackendNotAvailable(
             "myelin FP16 passthrough is not yet integrated; use LocalBackend for CPU fallback"
                 .into(),
         ))
     }
 
     fn convert_f32_to_f16_bytes(&self, _weights: &[f32]) -> Result<Vec<u8>> {
-        Err(GrokOzempicError::BackendNotAvailable(
+        Err(AiOzempicError::BackendNotAvailable(
             "myelin FP16 conversion is not yet integrated; use LocalBackend for CPU fallback"
                 .into(),
         ))
@@ -248,7 +248,7 @@ mod tests {
         let result = backend.pack_ternary(&[1.0, -1.0, 0.0]);
         assert!(matches!(
             result,
-            Err(GrokOzempicError::BackendNotAvailable(_))
+            Err(AiOzempicError::BackendNotAvailable(_))
         ));
     }
 
@@ -295,7 +295,7 @@ mod tests {
         let result = backend.quantize_f32(&[1.0, 2.0], 0.5);
         assert!(matches!(
             result,
-            Err(GrokOzempicError::BackendNotAvailable(_))
+            Err(AiOzempicError::BackendNotAvailable(_))
         ));
     }
 
@@ -305,7 +305,7 @@ mod tests {
         let result = backend.quantize_f16(&[f16::from_f32(1.0)], 0.5);
         assert!(matches!(
             result,
-            Err(GrokOzempicError::BackendNotAvailable(_))
+            Err(AiOzempicError::BackendNotAvailable(_))
         ));
     }
 
@@ -315,7 +315,7 @@ mod tests {
         let result = backend.passthrough_f16(&[f16::from_f32(1.0)]);
         assert!(matches!(
             result,
-            Err(GrokOzempicError::BackendNotAvailable(_))
+            Err(AiOzempicError::BackendNotAvailable(_))
         ));
     }
 
@@ -325,7 +325,7 @@ mod tests {
         let result = backend.convert_f32_to_f16_bytes(&[1.0, 2.0]);
         assert!(matches!(
             result,
-            Err(GrokOzempicError::BackendNotAvailable(_))
+            Err(AiOzempicError::BackendNotAvailable(_))
         ));
     }
 }

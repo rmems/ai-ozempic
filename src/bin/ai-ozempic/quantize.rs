@@ -1,10 +1,11 @@
 //! `quantize-goz1` command: GOZ1 packing via `run_quantization`.
 
-use grok_ozempic::core::weight_pack::TENSOR_TERNARY;
-use grok_ozempic::types::{
+use ai_ozempic::core::stream::manifest_env_path;
+use ai_ozempic::core::weight_pack::TENSOR_TERNARY;
+use ai_ozempic::types::{
     QuantizationConfig, QuantizationInputFormat, quantize_goz1_config, validate_gif_threshold,
 };
-use grok_ozempic::{PackVerifyReport, ShardStats, run_quantization, verify_pack_file};
+use ai_ozempic::{PackVerifyReport, ShardStats, run_quantization, verify_pack_file};
 use std::path::{Path, PathBuf};
 
 use crate::CliInputFormat;
@@ -105,7 +106,7 @@ fn prepare_quantize_goz1(
     note_manifest_policy(manifest.is_none(), use_embedded_baseline);
     let saaq_tau_map = saaq_tau_map
         .as_deref()
-        .map(grok_ozempic::load_saaq_tau_map)
+        .map(ai_ozempic::load_saaq_tau_map)
         .transpose()
         .map_err(|e| anyhow::anyhow!("SAAQ tau map load failed: {e}"))?;
     let mut config = goz1_config_from_cli(
@@ -211,22 +212,19 @@ fn note_manifest_policy(no_explicit_manifest: bool, use_embedded_baseline: bool)
     if !no_explicit_manifest {
         return;
     }
-    let env_manifest_active = std::env::var("GROK_OZEMPIC_MANIFEST")
-        .map(|s| !s.is_empty())
-        .unwrap_or(false);
-    if env_manifest_active {
+    if manifest_env_path().is_some() {
         if use_embedded_baseline {
             eprintln!(
-                "note: using GROK_OZEMPIC_MANIFEST for classification (takes precedence over --use-embedded-baseline)"
+                "note: using environment manifest for classification (takes precedence over --use-embedded-baseline)"
             );
         } else {
-            eprintln!("note: using GROK_OZEMPIC_MANIFEST for classification (no --manifest flag)");
+            eprintln!("note: using environment manifest for classification (no --manifest flag)");
         }
     } else if use_embedded_baseline {
         eprintln!("note: using embedded Grok-1 baseline for classification");
     } else {
         eprintln!(
-            "warning: no --manifest, no --use-embedded-baseline, and GROK_OZEMPIC_MANIFEST unset or empty; using legacy router_patterns heuristic only"
+            "warning: no --manifest, no --use-embedded-baseline, and no environment manifest; using legacy router_patterns heuristic only"
         );
     }
 }
@@ -295,15 +293,10 @@ fn is_quantize_weight_file(path: &Path) -> bool {
     }
 }
 
-/// Active classification manifest path (CLI first, else `GROK_OZEMPIC_MANIFEST`).
+/// Active classification manifest path (CLI first, else `manifest_env_path`).
 fn classification_manifest_path(cli: Option<&Path>) -> Option<PathBuf> {
-    if let Some(m) = cli {
-        return Some(m.to_path_buf());
-    }
-    match std::env::var("GROK_OZEMPIC_MANIFEST") {
-        Ok(s) if !s.is_empty() => Some(PathBuf::from(s)),
-        _ => None,
-    }
+    cli.map(Path::to_path_buf)
+        .or_else(|| manifest_env_path().map(PathBuf::from))
 }
 
 fn reject_manifest_collision(output: &Path, manifest: &Path) -> anyhow::Result<()> {

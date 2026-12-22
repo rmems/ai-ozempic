@@ -1,7 +1,7 @@
 use thiserror::Error;
 
 #[derive(Debug, Error)]
-pub enum GrokOzempicError {
+pub enum AiOzempicError {
     #[error("safetensors error: {0}")]
     Safetensors(#[from] safetensors::SafeTensorError),
 
@@ -77,4 +77,4 @@ pub enum GrokOzempicError {
     StagePlan(String),
 }
 
-pub type Result<T> = std::result::Result<T, GrokOzempicError>;
+pub type Result<T> = std::result::Result<T, AiOzempicError>;

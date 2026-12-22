@@ -109,7 +109,7 @@ pub struct QuantizationConfig {
     /// yet. Wiring lands in phase 2 via dedicated selection and precision
     /// modules.
     ///
-    /// Precedence (phase 2+): this explicit path > `GROK_OZEMPIC_MANIFEST`
+    /// Precedence (phase 2+): this explicit path > `AI_OZEMPIC_MANIFEST`
     /// env var > in-tree `dissect/grok-1/baseline.json` fallback (only
     /// when [`Self::use_embedded_baseline`] is `true`) > legacy
     /// `router_patterns` heuristic.
@@ -117,7 +117,7 @@ pub struct QuantizationConfig {
     pub manifest_path: Option<PathBuf>,
     /// Opt in to the compiled-in non-authoritative Grok-1 baseline
     /// manifest as a fallback when neither
-    /// [`Self::manifest_path`] nor `GROK_OZEMPIC_MANIFEST` is set.
+    /// [`Self::manifest_path`] nor `AI_OZEMPIC_MANIFEST` is set.
     ///
     /// This is a **Grok-1 CLI adapter**, not a generic engine knob. New
     /// families should pass an explicit `manifest_path` (or use

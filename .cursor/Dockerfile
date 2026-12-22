@@ -1,4 +1,4 @@
-# Cursor cloud-agent / local image for grok-ozempic.
+# Cursor cloud-agent / local image for ai-ozempic.
 # Do NOT COPY the project — Cursor checks out the correct commit itself.
 # Rust: latest stable (1.97.1) — matches host rustup + CI dtolnay/rust-toolchain@stable.
 FROM rust:1.97.1-bookworm

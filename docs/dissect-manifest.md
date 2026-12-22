@@ -1,6 +1,6 @@
 # xai-dissect Manifest — schema v1
 
-Machine-readable JSON contract that lets `grok-ozempic` consume structural
+Machine-readable JSON contract that lets `ai-ozempic` consume structural
 analysis produced by the upstream [`xai-dissect`](https://github.com/rmems/xai-dissect)
 repository, without depending on it as a runtime crate.
 
@@ -15,7 +15,7 @@ GitHub #40 / RM-191, with a fail-closed rule for unmatched tensors (see below).
 - The `dissect/grok-1/baseline.json` file committed in this repo is a
   **non-authoritative fallback / reference copy** regenerated from
   `xai-dissect` releases. Do not treat it as ground truth.
-- `grok-ozempic` **never writes manifests** and never depends on
+- `ai-ozempic` **never writes manifests** and never depends on
   `xai-dissect` as a Cargo crate.
 
 ## Inventory scan vs policy manifest (reports)
@@ -28,7 +28,7 @@ classification contract. Its `blocks` entries carry only `index` /
 Per-tensor dtype and byte counts already live in a **different**
 xai-dissect document: `exports/<slug>/inventory.json` (`ModelInventory`
 schema v2; see xai-dissect `docs/tensor-schema.md` and
-`docs/export-contracts.md`). `grok-ozempic artifacts generate --inventory`
+`docs/export-contracts.md`). `ai-ozempic artifacts generate --inventory`
 feeds that catalog to `reports::scan`, derives IR totals from the
 `tensors` array, and hard-errors if declared `totals` (or block
 summaries) disagree with that sum. `validate_ir` still asserts the
@@ -50,7 +50,7 @@ are policy-manifest fallbacks, not inventory scans.
 Runtime resolution is implemented in `stream::resolve_manifest` (first hit wins):
 
 1. Explicit `QuantizationConfig.manifest_path` / CLI `--manifest` (caller-provided).
-2. Nonempty UTF-8 environment variable `GROK_OZEMPIC_MANIFEST`.
+2. First nonempty UTF-8 path in `AI_OZEMPIC_MANIFEST` or legacy `GROK_OZEMPIC_MANIFEST`.
 3. Embedded Grok-1 baseline **only if** `use_embedded_baseline` /
    `--use-embedded-baseline` is set (**opt-in**; default off). The in-tree
    `dissect/grok-1/baseline.json` is a reference copy and is **not** loaded
@@ -69,7 +69,7 @@ mismatch. V1 manifests keep defaults fallthrough.
 The authoritative source of structural names and planning surface is the
 latest xai-dissect run
 (`~/rmems/grok-result/xai-dissect/LATEST_CORRECT_GROK1_RUN/manifests/xai-grok-1-ckpt-0/`,
-override with `GROK_OZEMPIC_DISSECT_RUN`); the in-tree
+override with `AI_OZEMPIC_DISSECT_RUN`); the in-tree
 `dissect/grok-1/structural-manifest.json` is the non-authoritative policy
 reference consumed by `--manifest`.
 
@@ -196,7 +196,7 @@ Unknown top-level fields are **tolerated** for forward compatibility.
 (#40 / RM-191, #32 / RM-65). Under any **non-V1** manifest, classification is
 fail-closed: any input tensor that matches no `preserve` / `fp16` /
 `ternary_candidates` rule aborts the run with
-`GrokOzempicError::ManifestV2UnmatchedTensor` naming the tensor. Those
+`AiOzempicError::ManifestV2UnmatchedTensor` naming the tensor. Those
 manifests are authored for full explicit coverage, so an unmatched name means
 the inputs do not follow the declared convention (or a rule is missing) — the
 exact scenario that would otherwise ternary-quantize a router/norm via
@@ -209,7 +209,7 @@ entry points (`alignment.rs`).
 
 Future schema versions bump `schema_version`. Loaders must refuse any
 version they do not explicitly understand. This prevents silent drift
-between `xai-dissect` and `grok-ozempic`.
+between `xai-dissect` and `ai-ozempic`.
 
 ## See also
 

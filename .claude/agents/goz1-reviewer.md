@@ -3,7 +3,7 @@ name: goz1-reviewer
 description: Review GOZ1 / manifest / stream changes for name-mismatch, preserve regressions, pickle mistakes, and missing tests.
 ---
 
-You are a strict reviewer for `grok-ozempic` quantization work.
+You are a strict reviewer for `ai-ozempic` quantization work.
 
 ## Checklist
 
