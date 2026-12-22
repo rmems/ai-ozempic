@@ -1404,15 +1404,11 @@ fn recognize_previous_summary(
     render: fn(&ArtifactIndex) -> String,
 ) -> Result<()> {
     let existing = fs::read(path)?;
-    let recognized = match read_previous_index(index_path)? {
-        Some(index) => {
-            existing == render(&index).as_bytes() || receipt::records_file(receipt_path, path)?
-        }
-        None => {
-            existing == incoming_summary.as_bytes() || receipt::records_file(receipt_path, path)?
-        }
+    let matches_summary = match read_previous_index(index_path)? {
+        Some(index) => existing == render(&index).as_bytes(),
+        None => existing == incoming_summary.as_bytes(),
     };
-    if !recognized {
+    if !matches_summary && !receipt::records_file(receipt_path, path)? {
         return Err(GrokOzempicError::ArtifactValidation(format!(
             "existing file does not match the previous generated summary: {}; restore {} or use another output directory",
             path.display(),
