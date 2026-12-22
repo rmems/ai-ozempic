@@ -165,6 +165,10 @@ pub fn convert_grok1_with_receipt(options: ConvertOptions<'_>) -> Result<Artifac
 
 fn convert_grok1_inner(options: ConvertOptions<'_>, emit_receipt: bool) -> Result<ArtifactIndex> {
     validate_ingest_path(options.manifest, options.checkpoint)?;
+    reject_manifest_alias(
+        options.manifest,
+        &options.output_root.join("artifact.receipt.json"),
+    )?;
     if options.format != GROK1_ARTIFACT_FORMAT {
         return Err(GrokOzempicError::ArtifactValidation(format!(
             "unsupported Grok-1 artifact format: got {}, expected {}",
@@ -196,6 +200,10 @@ pub fn smoke_grok1_with_receipt(options: SmokeOptions<'_>) -> Result<ArtifactInd
 
 fn smoke_grok1_inner(options: SmokeOptions<'_>, emit_receipt: bool) -> Result<ArtifactIndex> {
     validate_ingest_path(options.manifest, options.checkpoint)?;
+    reject_manifest_alias(
+        options.manifest,
+        &options.output_root.join("smoke.receipt.json"),
+    )?;
     if options.block >= GROK1_BLOCK_COUNT as usize {
         return Err(GrokOzempicError::ArtifactValidation(format!(
             "smoke block {} is outside Grok-1 range 0..{}",
@@ -281,6 +289,20 @@ pub fn validate_grok1_artifact(
         return Err(GrokOzempicError::ArtifactValidation(message));
     }
     Ok(report)
+}
+
+fn reject_manifest_alias(manifest: &Path, receipt_path: &Path) -> Result<()> {
+    match receipt_path.canonicalize() {
+        Ok(path) if path == manifest.canonicalize()? => {
+            Err(GrokOzempicError::ArtifactValidation(format!(
+                "input manifest aliases the receipt output: {}",
+                receipt_path.display()
+            )))
+        }
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn validate_grok1_manifest_identity(manifest: &DissectManifest) -> Result<()> {

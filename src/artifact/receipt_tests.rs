@@ -286,7 +286,9 @@ fn portable_artifact_receipt_preserves_manifest_at_receipt_path() {
     });
     let error = result.expect_err("reject a manifest where a receipt is expected");
     assert!(
-        error.to_string().contains("failed to parse receipt"),
+        error
+            .to_string()
+            .contains("input manifest aliases the receipt output"),
         "{error}"
     );
     assert_eq!(fs::read(&path).unwrap(), original);
