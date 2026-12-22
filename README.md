@@ -161,6 +161,7 @@ receipt can identify the summary when the index is missing or malformed.
 If access is denied, restore access or use a fresh output directory.
 
 On Unix, use a private directory and `umask 077` for private runs and retries.
+A rerun stops if replacement would change the owner or group.
 A stricter umask can narrow access on replacement. If an index or either
 output remains, a missing summary or receipt defaults to owner-only access.
 On Linux, use an output directory without a default POSIX ACL. Both commands
