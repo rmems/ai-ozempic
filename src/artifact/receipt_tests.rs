@@ -214,6 +214,11 @@ fn portable_artifact_receipt_guard_uses_only_published_receipts() {
     let path = dir.join("artifact.receipt.json");
     fs::write(dir.join("index.json"), b"{}").unwrap();
 
+    fs::create_dir(&path).unwrap();
+    let error = receipt::guard_shared_metadata(false, &path).expect_err("reject directory");
+    assert!(error.to_string().contains("not a regular file"), "{error}");
+    fs::remove_dir(&path).unwrap();
+
     let staged = tempfile::NamedTempFile::new_in(&dir).unwrap();
     fs::write(staged.path(), b"{").unwrap();
     receipt::guard_shared_metadata(false, &path).expect("ignore unpublished partial file");
@@ -253,7 +258,11 @@ fn portable_artifact_receipt_preserves_manifest_at_receipt_path() {
         include_final_norm: false,
         dry_run: true,
     });
-    assert!(result.is_err());
+    let error = result.expect_err("reject a manifest where a receipt is expected");
+    assert!(
+        error.to_string().contains("failed to parse receipt"),
+        "{error}"
+    );
     assert_eq!(fs::read(&path).unwrap(), original);
     assert!(!dir.join("smoke.index.json").exists());
 }

@@ -41,13 +41,18 @@ pub struct ArtifactReceiptFile {
 }
 
 pub(super) fn guard_shared_metadata(dry_run: bool, other_receipt: &Path) -> Result<()> {
-    if dry_run || !other_receipt.try_exists()? || read_receipt(other_receipt)?.dry_run {
+    if dry_run {
         return Ok(());
     }
-    Err(invalid(format!(
-        "writing shared metadata would invalidate {}; choose another output directory",
-        other_receipt.display()
-    )))
+    match read_receipt(other_receipt) {
+        Ok(receipt) if receipt.dry_run => Ok(()),
+        Ok(_) => Err(invalid(format!(
+            "writing shared metadata would invalidate {}; choose another output directory",
+            other_receipt.display()
+        ))),
+        Err(GrokOzempicError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
 }
 
 fn check_previous(path: &Path, recognize: impl FnOnce(&Path) -> Result<()>) -> Result<bool> {
@@ -162,6 +167,12 @@ pub fn verify_artifact_receipt(receipt_path: &Path) -> Result<ArtifactReceipt> {
 }
 
 fn read_receipt(receipt_path: &Path) -> Result<ArtifactReceipt> {
+    if !fs::symlink_metadata(receipt_path)?.file_type().is_file() {
+        return Err(invalid(format!(
+            "receipt path is not a regular file: {}",
+            receipt_path.display()
+        )));
+    }
     let bytes = fs::read(receipt_path)?;
     let receipt: ArtifactReceipt = serde_json::from_slice(&bytes).map_err(|e| {
         invalid(format!(
