@@ -50,12 +50,26 @@ pub(super) fn guard_shared_metadata(dry_run: bool, other_receipt: &Path) -> Resu
     )))
 }
 
-pub(super) fn remove_previous(path: &Path) -> Result<()> {
-    match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+pub(super) fn check_previous(
+    path: &Path,
+    recognize: impl FnOnce(&Path) -> Result<()>,
+) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_file() => {
+            recognize(path)?;
+            Ok(true)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Ok(_) => Err(invalid(format!(
+            "output path is not a regular file: {}",
+            path.display()
+        ))),
         Err(e) => Err(e.into()),
     }
+}
+
+pub(super) fn recognize_receipt(path: &Path) -> Result<()> {
+    read_receipt(path).map(|_| ())
 }
 
 pub(super) fn build(root: &Path, dry_run: bool, emitted: &[&str]) -> Result<ArtifactReceipt> {

@@ -149,10 +149,14 @@ fn portable_artifact_receipt_metadata_failure_leaves_no_pass_summary() {
     let manifest = write_manifest(&dir);
     fs::write(
         dir.join("conversion.summary.md"),
-        b"previous conversion PASS",
+        b"# Grok-1 conversion summary\n\n- status: PASS\n",
     )
     .unwrap();
-    fs::write(dir.join("smoke.summary.md"), b"previous smoke PASS").unwrap();
+    fs::write(
+        dir.join("smoke.summary.md"),
+        b"# Grok-1 smoke summary\n\n- status: PASS\n",
+    )
+    .unwrap();
     fs::create_dir(dir.join("artifact.saaq-g1-v0.meta")).unwrap();
 
     let conversion = convert_grok1_with_receipt(ConvertOptions {
@@ -209,4 +213,48 @@ fn portable_artifact_receipt_guard_uses_only_published_receipts() {
             .mode();
         assert_eq!(receipt_mode, output_mode);
     }
+}
+
+#[test]
+fn portable_artifact_receipt_preserves_manifest_at_receipt_path() {
+    let dir = temp_dir("receipt_collision");
+    let source = write_manifest(&dir);
+    let path = dir.join("smoke.receipt.json");
+    let original = fs::read(source).unwrap();
+    fs::write(&path, &original).unwrap();
+    let result = smoke_grok1(SmokeOptions {
+        checkpoint: None,
+        manifest: &path,
+        output_root: &dir,
+        block: 0,
+        include_embedding: false,
+        include_final_norm: false,
+        dry_run: true,
+    });
+    assert!(result.is_err());
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert!(!dir.join("smoke.index.json").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn portable_artifact_receipt_failure_removes_fresh_pass_summary() {
+    let dir = temp_dir("receipt_build_failure");
+    let manifest = write_manifest(&dir);
+    let warnings = dir.join("warnings-target.json");
+    fs::write(&warnings, b"{}").unwrap();
+    std::os::unix::fs::symlink(&warnings, dir.join("smoke.warnings.json")).unwrap();
+    let error = smoke_grok1_with_receipt(SmokeOptions {
+        checkpoint: None,
+        manifest: &manifest,
+        output_root: &dir,
+        block: 0,
+        include_embedding: false,
+        include_final_norm: false,
+        dry_run: true,
+    })
+    .expect_err("receipt rejects symlink");
+    assert!(error.to_string().contains("not a regular file"));
+    assert!(!dir.join("smoke.summary.md").exists());
+    assert!(!dir.join("smoke.receipt.json").exists());
 }
