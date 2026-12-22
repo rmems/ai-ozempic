@@ -1384,7 +1384,7 @@ fn finish_metadata_outputs(
         })?;
         emitted.push(meta);
     }
-    fs::write(output_root.join(summary_path), summary)?;
+    receipt::publish_summary(&output_root.join(summary_path), &summary)?;
     emitted.push(summary_path);
     if let Some(path) = receipt_path {
         let result = receipt::build(output_root, index.dry_run, &emitted)

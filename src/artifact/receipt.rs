@@ -96,9 +96,26 @@ pub(super) fn build(root: &Path, dry_run: bool, emitted: &[&str]) -> Result<Arti
 }
 
 pub(super) fn publish(path: &Path, receipt: &ArtifactReceipt) -> Result<()> {
+    publish_file(path, |file| {
+        serde_json::to_writer_pretty(&mut *file, receipt).map_err(|error| {
+            invalid(format!(
+                "could not write receipt {}: {error}",
+                path.display()
+            ))
+        })?;
+        file.write_all(b"\n")?;
+        Ok(())
+    })
+}
+
+pub(super) fn publish_summary(path: &Path, summary: &str) -> Result<()> {
+    publish_file(path, |file| Ok(file.write_all(summary.as_bytes())?))
+}
+
+fn publish_file(path: &Path, write: impl FnOnce(&mut fs::File) -> Result<()>) -> Result<()> {
     let root = path
         .parent()
-        .expect("receipt is placed inside the output root");
+        .expect("output is placed inside the output root");
     let builder = tempfile::Builder::new();
     #[cfg(unix)]
     let builder = {
@@ -108,13 +125,7 @@ pub(super) fn publish(path: &Path, receipt: &ArtifactReceipt) -> Result<()> {
         builder
     };
     let mut staged = builder.tempfile_in(root)?;
-    serde_json::to_writer_pretty(&mut staged, receipt).map_err(|error| {
-        invalid(format!(
-            "could not write receipt {}: {error}",
-            path.display()
-        ))
-    })?;
-    staged.write_all(b"\n")?;
+    write(staged.as_file_mut())?;
     staged.persist(path).map_err(|error| error.error)?;
     Ok(())
 }
