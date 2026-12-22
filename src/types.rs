@@ -103,21 +103,15 @@ pub struct QuantizationConfig {
     pub input_format: QuantizationInputFormat,
     /// Optional path to an `xai-dissect` JSON manifest (schema v1).
     ///
-    /// **Reserved in phase 1.** The field is exposed so callers can start
-    /// plumbing manifests through configuration, but
-    /// [`crate::core::stream::run_quantization`] does **not** consume it
-    /// yet. Wiring lands in phase 2 via dedicated selection and precision
-    /// modules.
-    ///
-    /// Precedence (phase 2+): this explicit path > `AI_OZEMPIC_MANIFEST`
-    /// env var > in-tree `dissect/grok-1/baseline.json` fallback (only
-    /// when [`Self::use_embedded_baseline`] is `true`) > legacy
-    /// `router_patterns` heuristic.
+    /// The stream uses this path first, then the first nonempty UTF-8 path
+    /// in `AI_OZEMPIC_MANIFEST` or the legacy `GROK_OZEMPIC_MANIFEST`.
+    /// If none is set, it uses the embedded baseline when opted in,
+    /// otherwise the legacy `router_patterns` heuristic.
     #[serde(default)]
     pub manifest_path: Option<PathBuf>,
     /// Opt in to the compiled-in non-authoritative Grok-1 baseline
-    /// manifest as a fallback when neither
-    /// [`Self::manifest_path`] nor `AI_OZEMPIC_MANIFEST` is set.
+    /// manifest when [`Self::manifest_path`] is absent and neither
+    /// `AI_OZEMPIC_MANIFEST` nor `GROK_OZEMPIC_MANIFEST` supplies a path.
     ///
     /// This is a **Grok-1 CLI adapter**, not a generic engine knob. New
     /// families should pass an explicit `manifest_path` (or use

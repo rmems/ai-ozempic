@@ -22,11 +22,10 @@ use crate::error::{AiOzempicError, Result};
 /// The in-tree, non-authoritative reference manifest for Grok-1 embedded
 /// into the binary at build time.
 ///
-/// Used as the last-resort fallback by the manifest precedence chain in
-/// [`crate::core::stream`] when neither
-/// [`crate::types::QuantizationConfig::manifest_path`] nor the
-/// `AI_OZEMPIC_MANIFEST` environment variable is set. Parsed exactly
-/// once per process via [`embedded_grok1_baseline`].
+/// When opted in, [`crate::core::stream`] uses this baseline only after
+/// [`crate::types::QuantizationConfig::manifest_path`], `AI_OZEMPIC_MANIFEST`
+/// and the legacy `GROK_OZEMPIC_MANIFEST` have supplied no path.
+/// Parsed once per process via [`embedded_grok1_baseline`].
 ///
 /// `xai-dissect` remains the authoritative source of truth; this constant
 /// is a bootstrapping convenience.
