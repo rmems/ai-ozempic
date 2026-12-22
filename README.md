@@ -131,6 +131,11 @@ the output directory. Verify it from the new location with:
 cargo run --features cli -- verify-artifact-receipt --receipt /tmp/grok1-artifact/artifact.receipt.json
 ```
 
+A run with `--emit-receipt` is complete only when its receipt exists and
+passes verification. An interruption can leave a `PASS` summary before the
+command publishes the receipt. If the receipt is missing, rerun the command
+with `--emit-receipt` and verify it.
+
 The receipt records actual file sizes and SHA-256 digests separately from plan
 fingerprints. Both commands emit metadata only, so their receipts report
 `"model_payload": "absent"` even when `--dry-run` is omitted. Verification checks
