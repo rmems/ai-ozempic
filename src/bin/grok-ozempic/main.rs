@@ -217,7 +217,7 @@ fn run_cli(command: Commands) -> anyhow::Result<()> {
         ),
         Commands::VerifyArtifactReceipt { receipt } => {
             let report = artifact::verify_artifact_receipt(&receipt)?;
-            println!("Verified {} emitted files; model payload: absent.", report.files.len());
+            println!("Verified {} emitted files; model payload: {}.", report.files.len(), report.model_payload);
             Ok(())
         }
         Commands::ValidateGrok1Artifact {

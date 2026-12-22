@@ -134,7 +134,9 @@ cargo run --features cli -- verify-artifact-receipt --receipt /tmp/grok1-artifac
 The receipt records actual file sizes and SHA-256 digests separately from plan
 fingerprints. Both commands emit metadata only, so their receipts report
 `"model_payload": "absent"` even when `--dry-run` is omitted. Verification checks
-the listed bytes. Model fidelity evaluation stays with Magere Brug.
+the listed bytes. Receipt-enabled runs use separate conversion and smoke
+metadata filenames so both receipts can coexist in one output directory.
+Model fidelity evaluation stays with Magere Brug.
 
 
 ### Export Grok-1 embedding for GOZ1 (pickle → `.npy`)

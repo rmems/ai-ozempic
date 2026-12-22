@@ -24,6 +24,14 @@ pub enum ModelPayloadStatus {
     Absent,
 }
 
+impl std::fmt::Display for ModelPayloadStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Absent => f.write_str("absent"),
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArtifactReceiptFile {
     pub path: String,
@@ -102,6 +110,7 @@ fn measure(root: &Path, relative: &str) -> Result<ArtifactReceiptFile> {
     if relative.is_empty()
         || relative.starts_with('.')
         || relative.ends_with('.')
+        || is_windows_device_name(relative)
         || !relative
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
@@ -123,6 +132,19 @@ fn measure(root: &Path, relative: &str) -> Result<ArtifactReceiptFile> {
         byte_count,
         sha256,
     })
+}
+
+fn is_windows_device_name(path: &str) -> bool {
+    let stem = path
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || matches!(
+            stem.as_bytes(),
+            [b'C', b'O', b'M', b'0'..=b'9'] | [b'L', b'P', b'T', b'0'..=b'9']
+        )
 }
 
 fn invalid(message: impl Into<String>) -> GrokOzempicError {

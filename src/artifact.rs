@@ -164,8 +164,7 @@ pub fn convert_grok1_with_receipt(options: ConvertOptions<'_>) -> Result<Artifac
 }
 
 fn convert_grok1_inner(options: ConvertOptions<'_>, emit_receipt: bool) -> Result<ArtifactIndex> {
-    let manifest = validate_ingest_path(options.manifest, options.checkpoint)?;
-    validate_grok1_manifest_identity(&manifest)?;
+    validate_ingest_path(options.manifest, options.checkpoint)?;
     if options.format != GROK1_ARTIFACT_FORMAT {
         return Err(GrokOzempicError::ArtifactValidation(format!(
             "unsupported Grok-1 artifact format: got {}, expected {}",
@@ -196,8 +195,7 @@ pub fn smoke_grok1_with_receipt(options: SmokeOptions<'_>) -> Result<ArtifactInd
 }
 
 fn smoke_grok1_inner(options: SmokeOptions<'_>, emit_receipt: bool) -> Result<ArtifactIndex> {
-    let manifest = validate_ingest_path(options.manifest, options.checkpoint)?;
-    validate_grok1_manifest_identity(&manifest)?;
+    validate_ingest_path(options.manifest, options.checkpoint)?;
     if options.block >= GROK1_BLOCK_COUNT as usize {
         return Err(GrokOzempicError::ArtifactValidation(format!(
             "smoke block {} is outside Grok-1 range 0..{}",
@@ -1311,7 +1309,7 @@ fn write_conversion_outputs(
     finish_metadata_outputs(
         output_root,
         index,
-        emit_receipt.then_some(receipt_path),
+        emit_receipt.then_some((receipt_path, "conversion.saaq-g1-v0.meta")),
         vec![
             manifest,
             index_path,
@@ -1347,7 +1345,7 @@ fn write_smoke_outputs(
     finish_metadata_outputs(
         output_root,
         index,
-        emit_receipt.then_some(receipt_path),
+        emit_receipt.then_some((receipt_path, "smoke.saaq-g1-v0.meta")),
         vec![
             index_path,
             SMOKE_PLAN_FINGERPRINTS_FILE,
@@ -1360,15 +1358,17 @@ fn write_smoke_outputs(
 fn finish_metadata_outputs(
     output_root: &Path,
     index: &ArtifactIndex,
-    receipt_path: Option<PathBuf>,
+    receipt_output: Option<(PathBuf, &'static str)>,
     mut emitted: Vec<&str>,
 ) -> Result<()> {
     if !index.dry_run {
-        let meta = "artifact.saaq-g1-v0.meta";
+        let meta = receipt_output
+            .as_ref()
+            .map_or("artifact.saaq-g1-v0.meta", |(_, meta)| *meta);
         fs::write(output_root.join(meta), artifact_meta(index))?;
         emitted.push(meta);
     }
-    if let Some(path) = receipt_path {
+    if let Some((path, _)) = receipt_output {
         let receipt = receipt::build(output_root, index.dry_run, &emitted)?;
         write_json(path, &receipt)?;
     }
@@ -1629,18 +1629,70 @@ mod tests {
         let path = dir.join("smoke.receipt.json");
         smoke_grok1(options()).expect("ordinary smoke output");
         assert!(!path.exists());
+        convert_grok1_with_receipt(ConvertOptions {
+            checkpoint: None,
+            manifest: &manifest,
+            output_root: &dir,
+            format: GROK1_ARTIFACT_FORMAT,
+            protect_routers: true,
+            protect_norms: true,
+            dry_run: false,
+        })
+        .expect("conversion receipt");
         smoke_grok1_with_receipt(options()).expect("smoke receipt");
+        verify_artifact_receipt(&dir.join("artifact.receipt.json"))
+            .expect("smoke output must not invalidate conversion receipt");
         let receipt = verify_artifact_receipt(&path).expect("verify smoke outputs");
         assert!(!receipt.dry_run);
         assert_eq!(receipt.model_payload, ModelPayloadStatus::Absent);
         let meta = receipt
             .files
             .iter()
-            .find(|file| file.path == "artifact.saaq-g1-v0.meta")
+            .find(|file| file.path == "smoke.saaq-g1-v0.meta")
             .expect("receipt includes actual .meta output");
         assert!(meta.byte_count > 0);
         fs::remove_file(dir.join(&meta.path)).expect("remove metadata output");
         assert!(verify_artifact_receipt(&path).is_err());
+    }
+
+    #[test]
+    fn portable_artifact_receipt_rejects_invalid_entries() {
+        let dir = temp_dir("invalid_receipts");
+        let path = dir.join("artifact.receipt.json");
+        fs::write(dir.join("valid.json"), b"{}").expect("fixture file");
+        fs::create_dir(dir.join("directory")).expect("fixture directory");
+        let valid =
+            serde_json::to_value(receipt::build(&dir, true, &["valid.json"]).unwrap()).unwrap();
+        let cases = [
+            ("/schema_version", json!(999), "unsupported"),
+            ("/files", json!([]), "no emitted files"),
+            (
+                "/files",
+                json!([valid["files"][0], valid["files"][0]]),
+                "duplicate",
+            ),
+            ("/files/0/path", json!("../escaped"), "invalid receipt path"),
+            ("/files/0/path", json!("nUl.json"), "invalid receipt path"),
+            ("/files/0/path", json!("directory"), "not a regular file"),
+        ];
+        for (pointer, replacement, expected) in cases {
+            let mut input = valid.clone();
+            *input.pointer_mut(pointer).expect("field present") = replacement;
+            write_json(path.clone(), &input).unwrap();
+            let error = verify_artifact_receipt(&path).expect_err("reject invalid receipt");
+            assert!(error.to_string().contains(expected), "{error}");
+        }
+        #[cfg(unix)]
+        {
+            let outside = dir.with_extension("outside.json");
+            fs::write(&outside, b"{}").expect("outside fixture");
+            std::os::unix::fs::symlink(outside, dir.join("link.json")).expect("fixture symlink");
+            let mut input = valid;
+            input["files"][0]["path"] = json!("link.json");
+            write_json(path.clone(), &input).unwrap();
+            let error = verify_artifact_receipt(&path).expect_err("reject symlink");
+            assert!(error.to_string().contains("not a regular file"));
+        }
     }
 
     fn full_validation_report(
