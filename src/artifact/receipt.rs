@@ -67,20 +67,7 @@ pub(super) fn build(root: &Path, dry_run: bool, emitted: &[&str]) -> Result<Arti
 /// checks the recorded bytes, with no claim about model weights or fidelity.
 /// Use a trusted directory with no concurrent writers while verifying.
 pub fn verify_artifact_receipt(receipt_path: &Path) -> Result<ArtifactReceipt> {
-    let bytes = fs::read(receipt_path)?;
-    let receipt: ArtifactReceipt = serde_json::from_slice(&bytes).map_err(|e| {
-        invalid(format!(
-            "failed to parse receipt {}: {e}",
-            receipt_path.display()
-        ))
-    })?;
-    if receipt.schema != SCHEMA || receipt.schema_version != SCHEMA_VERSION {
-        return Err(invalid("unsupported artifact receipt schema"));
-    }
-    if receipt.files.is_empty() {
-        return Err(invalid("artifact receipt lists no emitted files"));
-    }
-
+    let receipt = read_receipt(receipt_path)?;
     let root = receipt_path.parent().unwrap_or_else(|| Path::new("."));
     let mut seen = BTreeSet::new();
     for expected in &receipt.files {
@@ -105,20 +92,25 @@ pub fn verify_artifact_receipt(receipt_path: &Path) -> Result<ArtifactReceipt> {
     Ok(receipt)
 }
 
-fn measure(root: &Path, relative: &str) -> Result<ArtifactReceiptFile> {
-    // V1 emitters only write ASCII basenames. Reject lexical traversal on both
-    // Windows and Unix. The verifier requires a stable directory during reads.
-    if relative.is_empty()
-        || relative.starts_with('.')
-        || relative.ends_with('.')
-        || is_windows_device_name(relative)
-        || !relative
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-    {
-        return Err(invalid(format!("invalid receipt path: {relative:?}")));
+fn read_receipt(receipt_path: &Path) -> Result<ArtifactReceipt> {
+    let bytes = fs::read(receipt_path)?;
+    let receipt: ArtifactReceipt = serde_json::from_slice(&bytes).map_err(|e| {
+        invalid(format!(
+            "failed to parse receipt {}: {e}",
+            receipt_path.display()
+        ))
+    })?;
+    if receipt.schema != SCHEMA || receipt.schema_version != SCHEMA_VERSION {
+        return Err(invalid("unsupported artifact receipt schema"));
     }
+    if receipt.files.is_empty() {
+        return Err(invalid("artifact receipt lists no emitted files"));
+    }
+    Ok(receipt)
+}
 
+fn measure(root: &Path, relative: &str) -> Result<ArtifactReceiptFile> {
+    validate_receipt_path(relative)?;
     let path = root.join(relative);
     let metadata = fs::symlink_metadata(&path)
         .map_err(|e| invalid(format!("cannot inspect receipt file {relative}: {e}")))?;
@@ -133,6 +125,22 @@ fn measure(root: &Path, relative: &str) -> Result<ArtifactReceiptFile> {
         byte_count,
         sha256,
     })
+}
+
+fn validate_receipt_path(relative: &str) -> Result<()> {
+    // V1 emitters only write ASCII basenames. Reject lexical traversal on both
+    // Windows and Unix. The verifier requires a stable directory during reads.
+    if relative.is_empty()
+        || relative.starts_with('.')
+        || relative.ends_with('.')
+        || is_windows_device_name(relative)
+        || !relative
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return Err(invalid(format!("invalid receipt path: {relative:?}")));
+    }
+    Ok(())
 }
 
 fn is_windows_device_name(path: &str) -> bool {
