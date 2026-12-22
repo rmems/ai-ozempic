@@ -60,27 +60,29 @@ pub(super) struct OutputPermissions {
     pub receipt: Option<fs::Permissions>,
 }
 
+// Atomic replacement creates a new inode. Reject ACLs we cannot preserve
+// before invalidating a previous output or creating one we cannot replace.
+#[cfg(target_os = "linux")]
+fn reject_acl(path: &Path, attribute: &str) -> Result<()> {
+    use rustix::io::Errno;
+    match rustix::fs::getxattr(path, attribute, &mut [0u8; 1][..]) {
+        Err(Errno::NODATA | Errno::NOTSUP) => Ok(()),
+        Ok(_) | Err(Errno::RANGE) => Err(invalid(format!(
+            "cannot preserve {attribute} on {}. Use an output directory without a default ACL",
+            path.display()
+        ))),
+        Err(e) => Err(std::io::Error::from(e).into()),
+    }
+}
+
 fn check_previous(
     path: &Path,
     recognize: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<Option<fs::Permissions>> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_file() => {
-            // Replacing the inode would silently discard a file-specific ACL.
             #[cfg(target_os = "linux")]
-            {
-                use rustix::io::Errno;
-                match rustix::fs::lgetxattr(path, "system.posix_acl_access", &mut [0u8; 1][..]) {
-                    Err(Errno::NODATA | Errno::NOTSUP) => {}
-                    Ok(_) | Err(Errno::RANGE) => {
-                        return Err(invalid(format!(
-                            "cannot preserve the access ACL on {}. Use a fresh output directory",
-                            path.display()
-                        )));
-                    }
-                    Err(e) => return Err(std::io::Error::from(e).into()),
-                }
-            }
+            reject_acl(path, "system.posix_acl_access")?;
             recognize(path)?;
             Ok(Some(metadata.permissions()))
         }
@@ -99,6 +101,13 @@ pub(super) fn clear_previous_output(
     index_path: &Path,
     recognize_summary: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<OutputPermissions> {
+    #[cfg(target_os = "linux")]
+    reject_acl(
+        receipt_path
+            .parent()
+            .expect("receipt has an output directory"),
+        "system.posix_acl_default",
+    )?;
     let receipt = check_previous(receipt_path, |path| read_receipt(path).map(|_| ()))?;
     let summary = check_previous(summary_path, recognize_summary)?;
     // A retry may find just one output after an interrupted publication.
