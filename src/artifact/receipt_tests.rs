@@ -105,6 +105,39 @@ fn portable_artifact_receipt_smoke_labels_metadata_only_output() {
 }
 
 #[test]
+fn portable_artifact_receipt_reports_how_to_recover_from_damaged_json() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let manifest = write_manifest(dir);
+    let options = || SmokeOptions {
+        checkpoint: None,
+        manifest: &manifest,
+        block: 0,
+        include_embedding: false,
+        include_final_norm: false,
+        output_root: dir,
+        dry_run: true,
+    };
+    let receipt = dir.join("smoke.receipt.json");
+    let summary = dir.join("smoke.summary.md");
+    smoke_grok1_with_receipt(options()).unwrap();
+    let previous_summary = fs::read(&summary).unwrap();
+    fs::write(&receipt, b"{").unwrap();
+
+    for result in [smoke_grok1_with_receipt(options()), smoke_grok1(options())] {
+        let error = result.expect_err("reject the damaged receipt").to_string();
+        assert!(error.contains("move it aside"), "{error}");
+        assert!(error.contains("use a fresh output directory"), "{error}");
+    }
+    assert_eq!(fs::read(&receipt).unwrap(), b"{");
+    assert_eq!(fs::read(&summary).unwrap(), previous_summary);
+
+    fs::rename(&receipt, dir.join("smoke.receipt.damaged.json")).unwrap();
+    smoke_grok1_with_receipt(options()).unwrap();
+    verify_artifact_receipt(&receipt).unwrap();
+}
+
+#[test]
 fn portable_artifact_receipt_rejects_invalid_entries() {
     let dir = temp_dir("invalid_receipts");
     let path = dir.join("artifact.receipt.json");
