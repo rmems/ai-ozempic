@@ -144,9 +144,15 @@ fn portable_artifact_receipt_rejects_invalid_entries() {
 }
 
 #[test]
-fn portable_artifact_receipt_metadata_failure_writes_no_pass_summary() {
+fn portable_artifact_receipt_metadata_failure_leaves_no_pass_summary() {
     let dir = temp_dir("receipt_meta_failure");
     let manifest = write_manifest(&dir);
+    fs::write(
+        dir.join("conversion.summary.md"),
+        b"previous conversion PASS",
+    )
+    .unwrap();
+    fs::write(dir.join("smoke.summary.md"), b"previous smoke PASS").unwrap();
     fs::create_dir(dir.join("artifact.saaq-g1-v0.meta")).unwrap();
 
     let conversion = convert_grok1_with_receipt(ConvertOptions {

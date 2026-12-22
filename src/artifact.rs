@@ -1291,11 +1291,12 @@ fn write_conversion_outputs(
     fs::create_dir_all(output_root)?;
     receipt::guard_shared_metadata(index.dry_run, &output_root.join("smoke.receipt.json"))?;
     let receipt_path = output_root.join("artifact.receipt.json");
-    receipt::invalidate(&receipt_path)?;
+    receipt::remove_previous(&receipt_path)?;
     let manifest = "manifest.used.json";
     let index_path = "artifact.index.json";
     let warning_path = "warnings.json";
     let summary = "conversion.summary.md";
+    receipt::remove_previous(&output_root.join(summary))?;
 
     fs::copy(manifest_path, output_root.join(manifest))?;
     write_json(output_root.join(index_path), index)?;
@@ -1322,10 +1323,11 @@ fn write_smoke_outputs(
     fs::create_dir_all(output_root)?;
     receipt::guard_shared_metadata(index.dry_run, &output_root.join("artifact.receipt.json"))?;
     let receipt_path = output_root.join("smoke.receipt.json");
-    receipt::invalidate(&receipt_path)?;
+    receipt::remove_previous(&receipt_path)?;
     let index_path = "smoke.index.json";
     let warning_path = "smoke.warnings.json";
     let summary = "smoke.summary.md";
+    receipt::remove_previous(&output_root.join(summary))?;
 
     write_json(output_root.join(index_path), index)?;
     write_json(

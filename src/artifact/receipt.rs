@@ -50,7 +50,7 @@ pub(super) fn guard_shared_metadata(dry_run: bool, other_receipt: &Path) -> Resu
     )))
 }
 
-pub(super) fn invalidate(path: &Path) -> Result<()> {
+pub(super) fn remove_previous(path: &Path) -> Result<()> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
