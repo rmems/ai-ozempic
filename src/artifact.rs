@@ -1295,8 +1295,15 @@ fn write_conversion_outputs(
     let index_path = "artifact.index.json";
     let warning_path = "warnings.json";
     let summary = "conversion.summary.md";
+    let summary_text = conversion_summary(index);
     receipt::clear_previous_output(&receipt_path, &output_root.join(summary), |path| {
-        recognize_previous_summary(path, &output_root.join(index_path), conversion_summary)
+        recognize_previous_summary(
+            path,
+            &output_root.join(index_path),
+            &receipt_path,
+            &summary_text,
+            conversion_summary,
+        )
     })?;
 
     fs::copy(manifest_path, output_root.join(manifest))?;
@@ -1310,7 +1317,7 @@ fn write_conversion_outputs(
         output_root,
         index,
         emit_receipt.then_some(receipt_path),
-        (summary, conversion_summary(index)),
+        (summary, summary_text),
         vec![manifest, index_path, PLAN_FINGERPRINTS_FILE, warning_path],
     )
 }
@@ -1327,8 +1334,15 @@ fn write_smoke_outputs(
     let index_path = "smoke.index.json";
     let warning_path = "smoke.warnings.json";
     let summary = "smoke.summary.md";
+    let summary_text = smoke_summary(index);
     receipt::clear_previous_output(&receipt_path, &output_root.join(summary), |path| {
-        recognize_previous_summary(path, &output_root.join(index_path), smoke_summary)
+        recognize_previous_summary(
+            path,
+            &output_root.join(index_path),
+            &receipt_path,
+            &summary_text,
+            smoke_summary,
+        )
     })?;
 
     write_json(output_root.join(index_path), index)?;
@@ -1341,7 +1355,7 @@ fn write_smoke_outputs(
         output_root,
         index,
         emit_receipt.then_some(receipt_path),
-        (summary, smoke_summary(index)),
+        (summary, summary_text),
         vec![index_path, SMOKE_PLAN_FINGERPRINTS_FILE, warning_path],
     )
 }
@@ -1349,18 +1363,31 @@ fn write_smoke_outputs(
 fn recognize_previous_summary(
     path: &Path,
     index_path: &Path,
+    receipt_path: &Path,
+    incoming_summary: &str,
     render: fn(&ArtifactIndex) -> String,
 ) -> Result<()> {
-    let index: ArtifactIndex = serde_json::from_slice(&fs::read(index_path)?).map_err(|error| {
-        GrokOzempicError::ArtifactValidation(format!(
-            "could not read previous index {}: {error}",
-            index_path.display()
-        ))
-    })?;
-    if fs::read(path)? != render(&index).as_bytes() {
+    let existing = fs::read(path)?;
+    let recognized = match fs::read(index_path) {
+        Ok(bytes) => {
+            let index: ArtifactIndex = serde_json::from_slice(&bytes).map_err(|error| {
+                GrokOzempicError::ArtifactValidation(format!(
+                    "could not read previous index {}: {error}",
+                    index_path.display()
+                ))
+            })?;
+            existing == render(&index).as_bytes()
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            existing == incoming_summary.as_bytes() || receipt::records_file(receipt_path, path)?
+        }
+        Err(error) => return Err(error.into()),
+    };
+    if !recognized {
         return Err(GrokOzempicError::ArtifactValidation(format!(
-            "existing file does not match the previous generated summary: {}",
-            path.display()
+            "existing file does not match the previous generated summary: {}; restore {} or use another output directory",
+            path.display(),
+            index_path.display()
         )));
     }
     Ok(())

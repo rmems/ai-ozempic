@@ -86,6 +86,25 @@ pub(super) fn clear_previous_output(
     Ok(())
 }
 
+pub(super) fn records_file(receipt_path: &Path, path: &Path) -> Result<bool> {
+    let receipt = match read_receipt(receipt_path) {
+        Ok(receipt) => receipt,
+        Err(GrokOzempicError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(false);
+        }
+        Err(error) => return Err(error),
+    };
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    let Some(entry) = receipt.files.iter().find(|entry| entry.path == name) else {
+        return Ok(false);
+    };
+    let (byte_count, sha256) = file_digest(path)?;
+    Ok(entry.byte_count == byte_count && entry.sha256 == sha256)
+}
+
 pub(super) fn build(root: &Path, dry_run: bool, emitted: &[&str]) -> Result<ArtifactReceipt> {
     let files = emitted
         .iter()

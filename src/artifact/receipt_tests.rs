@@ -192,14 +192,37 @@ fn portable_artifact_receipt_metadata_failure_leaves_no_pass_summary() {
         assert!(!dir.join(summary).exists());
         assert!(!dir.join(receipt).exists());
     }
+}
 
-    smoke(true).unwrap();
+#[test]
+fn portable_artifact_receipt_recovers_missing_index_and_preserves_edited_summary() {
+    let dir = temp_dir("receipt_missing_index");
+    let manifest = write_manifest(&dir);
+    let smoke = |block| {
+        smoke_grok1_with_receipt(SmokeOptions {
+            checkpoint: None,
+            manifest: &manifest,
+            output_root: &dir,
+            block,
+            include_embedding: false,
+            include_final_norm: false,
+            dry_run: true,
+        })
+    };
+    let index = dir.join("smoke.index.json");
+    let receipt_path = dir.join("smoke.receipt.json");
+    smoke(0).unwrap();
+    fs::remove_file(&index).unwrap();
+    smoke(1).expect("recognize the previous block summary from its receipt");
+    verify_artifact_receipt(&receipt_path).unwrap();
+    fs::remove_file(&index).unwrap();
+    fs::remove_file(&receipt_path).unwrap();
+    smoke(1).expect("recognize an identical incoming summary without a receipt");
+    fs::remove_file(&index).unwrap();
     let summary = dir.join("smoke.summary.md");
     let manual = b"# Grok-1 smoke summary\n\nManual notes.\n";
     fs::write(&summary, manual).unwrap();
-    let error = smoke(false)
-        .expect_err("manual summary collision")
-        .to_string();
+    let error = smoke(1).expect_err("manual summary collision").to_string();
     assert!(
         error.contains("does not match the previous generated summary"),
         "{error}"
