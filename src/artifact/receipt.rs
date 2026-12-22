@@ -50,10 +50,7 @@ pub(super) fn guard_shared_metadata(dry_run: bool, other_receipt: &Path) -> Resu
     )))
 }
 
-pub(super) fn check_previous(
-    path: &Path,
-    recognize: impl FnOnce(&Path) -> Result<()>,
-) -> Result<bool> {
+fn check_previous(path: &Path, recognize: impl FnOnce(&Path) -> Result<()>) -> Result<bool> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_file() => {
             recognize(path)?;
@@ -68,8 +65,31 @@ pub(super) fn check_previous(
     }
 }
 
-pub(super) fn recognize_receipt(path: &Path) -> Result<()> {
-    read_receipt(path).map(|_| ())
+pub(super) fn clear_previous_output(
+    receipt_path: &Path,
+    summary_path: &Path,
+    heading: &str,
+) -> Result<()> {
+    let has_receipt = check_previous(receipt_path, |path| read_receipt(path).map(|_| ()))?;
+    let has_summary = check_previous(summary_path, |path| recognize_summary(path, heading))?;
+    if has_receipt {
+        fs::remove_file(receipt_path)?;
+    }
+    if has_summary {
+        fs::remove_file(summary_path)?;
+    }
+    Ok(())
+}
+
+fn recognize_summary(path: &Path, heading: &str) -> Result<()> {
+    let summary = fs::read_to_string(path)?;
+    if summary.lines().next() != Some(heading) {
+        return Err(invalid(format!(
+            "existing file is not a generated summary: {}",
+            path.display()
+        )));
+    }
+    Ok(())
 }
 
 pub(super) fn build(root: &Path, dry_run: bool, emitted: &[&str]) -> Result<ArtifactReceipt> {

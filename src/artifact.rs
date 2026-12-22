@@ -1295,7 +1295,7 @@ fn write_conversion_outputs(
     let index_path = "artifact.index.json";
     let warning_path = "warnings.json";
     let summary = "conversion.summary.md";
-    clear_previous_output(
+    receipt::clear_previous_output(
         &receipt_path,
         &output_root.join(summary),
         "# Grok-1 conversion summary",
@@ -1329,7 +1329,7 @@ fn write_smoke_outputs(
     let index_path = "smoke.index.json";
     let warning_path = "smoke.warnings.json";
     let summary = "smoke.summary.md";
-    clear_previous_output(
+    receipt::clear_previous_output(
         &receipt_path,
         &output_root.join(summary),
         "# Grok-1 smoke summary",
@@ -1348,28 +1348,6 @@ fn write_smoke_outputs(
         (summary, smoke_summary(index)),
         vec![index_path, SMOKE_PLAN_FINGERPRINTS_FILE, warning_path],
     )
-}
-
-fn clear_previous_output(receipt_path: &Path, summary_path: &Path, heading: &str) -> Result<()> {
-    let has_receipt = receipt::check_previous(receipt_path, receipt::recognize_receipt)?;
-    let has_summary = receipt::check_previous(summary_path, |path| {
-        let summary = fs::read_to_string(path)?;
-        if summary.lines().next() == Some(heading) {
-            Ok(())
-        } else {
-            Err(GrokOzempicError::ArtifactValidation(format!(
-                "existing file is not a generated summary: {}",
-                path.display()
-            )))
-        }
-    })?;
-    if has_receipt {
-        fs::remove_file(receipt_path)?;
-    }
-    if has_summary {
-        fs::remove_file(summary_path)?;
-    }
-    Ok(())
 }
 
 fn finish_metadata_outputs(
