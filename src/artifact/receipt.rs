@@ -311,21 +311,30 @@ fn read_receipt(receipt_path: &Path) -> Result<ArtifactReceipt> {
         )));
     }
     let bytes = fs::read(receipt_path)?;
-    let receipt: ArtifactReceipt = serde_json::from_slice(&bytes).map_err(|e| {
-        invalid(format!(
-            "failed to parse receipt {}: {e}. If you know this receipt is damaged, move it aside \
-             and rerun the original command. If the previous summary cannot be recognized, \
-             use a fresh output directory.",
-            receipt_path.display()
-        ))
-    })?;
+    let receipt: ArtifactReceipt = serde_json::from_slice(&bytes)
+        .map_err(|e| invalid_receipt(receipt_path, format_args!("failed to parse JSON: {e}")))?;
     if receipt.schema != SCHEMA || receipt.schema_version != SCHEMA_VERSION {
-        return Err(invalid("unsupported artifact receipt schema"));
+        return Err(invalid_receipt(
+            receipt_path,
+            "unsupported artifact receipt schema",
+        ));
     }
     if receipt.files.is_empty() {
-        return Err(invalid("artifact receipt lists no emitted files"));
+        return Err(invalid_receipt(
+            receipt_path,
+            "artifact receipt lists no emitted files",
+        ));
     }
     Ok(receipt)
+}
+
+fn invalid_receipt(path: &Path, reason: impl std::fmt::Display) -> AiOzempicError {
+    invalid(format!(
+        "invalid receipt {}: {reason}. If you know this receipt is damaged, move it aside \
+         and rerun the original command. If the previous summary cannot be recognized, \
+         use a fresh output directory.",
+        path.display()
+    ))
 }
 
 fn measure(root: &Path, relative: &str) -> Result<ArtifactReceiptFile> {
