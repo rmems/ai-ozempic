@@ -1,0 +1,144 @@
+use super::tests::{temp_dir, write_manifest};
+use super::*;
+use serde_json::json;
+
+#[test]
+fn portable_artifact_receipt_survives_move_and_rejects_same_size_tampering() {
+    let dir = temp_dir("portable_receipt");
+    let manifest = write_manifest(&dir);
+    let output = dir.join("output");
+    fs::create_dir_all(&output).expect("output dir");
+    fs::write(output.join("stale-weights.bin"), b"old weights").expect("stale weights");
+    fs::write(output.join("artifact.saaq-g1-v0.meta"), b"old metadata").expect("stale metadata");
+    let options = ConvertOptions {
+        checkpoint: None,
+        manifest: &manifest,
+        output_root: &output,
+        format: GROK1_ARTIFACT_FORMAT,
+        protect_routers: true,
+        protect_norms: true,
+        dry_run: true,
+    };
+    convert_grok1_with_receipt(options).expect("dry-run receipt");
+
+    let moved = dir.join("relocated");
+    fs::rename(output, &moved).expect("relocate output");
+    let path = moved.join("artifact.receipt.json");
+    let receipt = verify_artifact_receipt(&path).expect("verify at new location");
+    assert!(receipt.dry_run);
+    assert_eq!(receipt.model_payload, ModelPayloadStatus::Absent);
+    assert_eq!(
+        receipt
+            .files
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "manifest.used.json",
+            "artifact.index.json",
+            "plan_fingerprints.json",
+            "warnings.json",
+            "conversion.summary.md"
+        ]
+    );
+    let summary = moved.join("conversion.summary.md");
+    let mut bytes = fs::read(&summary).expect("read summary");
+    bytes[0] ^= 1;
+    fs::write(summary, bytes).expect("alter summary without changing size");
+    let error = verify_artifact_receipt(&path).expect_err("reject altered output");
+    assert!(
+        error
+            .to_string()
+            .contains("receipt mismatch for conversion.summary.md")
+    );
+}
+
+#[test]
+fn portable_artifact_receipt_smoke_labels_metadata_only_output() {
+    let dir = temp_dir("smoke_receipt");
+    let manifest = write_manifest(&dir);
+    let options = || SmokeOptions {
+        checkpoint: None,
+        manifest: &manifest,
+        block: 0,
+        include_embedding: false,
+        include_final_norm: false,
+        output_root: &dir,
+        dry_run: false,
+    };
+    let path = dir.join("smoke.receipt.json");
+    smoke_grok1(options()).expect("ordinary smoke output");
+    assert!(!path.exists());
+    smoke_grok1_with_receipt(options()).expect("smoke receipt");
+    let receipt = verify_artifact_receipt(&path).expect("verify smoke outputs");
+    assert!(!receipt.dry_run);
+    assert_eq!(receipt.model_payload, ModelPayloadStatus::Absent);
+    let meta = receipt
+        .files
+        .iter()
+        .find(|file| file.path == "artifact.saaq-g1-v0.meta")
+        .expect("receipt includes actual .meta output");
+    assert!(meta.byte_count > 0);
+    let error = convert_grok1_with_receipt(ConvertOptions {
+        checkpoint: None,
+        manifest: &manifest,
+        output_root: &dir,
+        format: GROK1_ARTIFACT_FORMAT,
+        protect_routers: true,
+        protect_norms: true,
+        dry_run: false,
+    })
+    .expect_err("conversion would overwrite smoke metadata");
+    assert!(
+        error
+            .to_string()
+            .contains("writing shared metadata would invalidate")
+    );
+    verify_artifact_receipt(&path).expect("existing receipt survives rejected conversion");
+    fs::remove_file(dir.join(&meta.path)).expect("remove metadata output");
+    assert!(verify_artifact_receipt(&path).is_err());
+    smoke_grok1(options()).expect("rerun with receipt disabled");
+    assert!(
+        !path.exists(),
+        "ordinary reruns invalidate the prior receipt"
+    );
+}
+
+#[test]
+fn portable_artifact_receipt_rejects_invalid_entries() {
+    let dir = temp_dir("invalid_receipts");
+    let path = dir.join("artifact.receipt.json");
+    fs::write(dir.join("valid.json"), b"{}").expect("fixture file");
+    fs::create_dir(dir.join("directory")).expect("fixture directory");
+    let valid = serde_json::to_value(receipt::build(&dir, true, &["valid.json"]).unwrap()).unwrap();
+    let cases = [
+        ("/schema_version", json!(999), "unsupported"),
+        ("/files", json!([]), "no emitted files"),
+        (
+            "/files",
+            json!([valid["files"][0], valid["files"][0]]),
+            "duplicate",
+        ),
+        ("/files/0/path", json!("../escaped"), "invalid receipt path"),
+        ("/files/0/path", json!("nUl.json"), "invalid receipt path"),
+        ("/files/0/path", json!("directory"), "not a regular file"),
+    ];
+    for (pointer, replacement, expected) in cases {
+        let mut input = valid.clone();
+        *input.pointer_mut(pointer).expect("field present") = replacement;
+        write_json(path.clone(), &input).unwrap();
+        let error = verify_artifact_receipt(&path).expect_err("reject invalid receipt");
+        assert!(error.to_string().contains(expected), "{error}");
+    }
+    #[cfg(unix)]
+    {
+        let outside = dir.with_extension("outside.json");
+        fs::write(&outside, b"{}").expect("outside fixture");
+        std::os::unix::fs::symlink(outside, dir.join("link.json")).expect("fixture symlink");
+        let mut input = valid;
+        input["files"][0]["path"] = json!("link.json");
+        write_json(path.clone(), &input).unwrap();
+        let error = verify_artifact_receipt(&path).expect_err("reject symlink");
+        assert!(error.to_string().contains("not a regular file"));
+    }
+}
