@@ -165,7 +165,8 @@ A stricter umask can narrow access on replacement. If an index or either
 output remains, a missing summary or receipt defaults to owner-only access.
 On Linux, use an output directory without a default POSIX ACL. Both commands
 check this before writing and refuse to replace summaries or receipts that
-have an access ACL.
+have an access ACL. On Windows, a rerun stops before replacement if a
+new file would have a different owner, group, or discretionary ACL.
 
 Model fidelity evaluation stays with Magere Brug.
 

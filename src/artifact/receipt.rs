@@ -75,6 +75,33 @@ fn reject_acl(path: &Path, attribute: &str) -> Result<()> {
     }
 }
 
+#[cfg(windows)]
+fn access_descriptor(file: &fs::File) -> std::io::Result<Vec<u32>> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Security::{
+        DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION, GetKernelObjectSecurity,
+        OWNER_SECURITY_INFORMATION,
+    };
+    let flags = OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+    let mut bytes = 0;
+    let handle = file.as_raw_handle();
+    // SAFETY: file owns the live handle. A null buffer with zero length
+    // queries the size of the self-relative security descriptor.
+    unsafe { GetKernelObjectSecurity(handle, flags, std::ptr::null_mut(), 0, &mut bytes) };
+    if bytes == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let mut data = vec![0u32; (bytes as usize).div_ceil(4)];
+    // SAFETY: the DWORD-aligned buffer covers at least bytes writable bytes.
+    if unsafe {
+        GetKernelObjectSecurity(handle, flags, data.as_mut_ptr().cast(), bytes, &mut bytes)
+    } == 0
+    {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(data)
+}
+
 fn check_previous(
     path: &Path,
     recognize: impl FnOnce(&Path) -> Result<()>,
@@ -83,6 +110,20 @@ fn check_previous(
         Ok(metadata) if metadata.file_type().is_file() => {
             #[cfg(target_os = "linux")]
             reject_acl(path, "system.posix_acl_access")?;
+            #[cfg(windows)]
+            {
+                // Compare against an empty file created the same way as the
+                // replacement, before unlinking either previous output.
+                let probe =
+                    tempfile::NamedTempFile::new_in(path.parent().expect("output directory"))?;
+                if access_descriptor(&fs::File::open(path)?)? != access_descriptor(probe.as_file())?
+                {
+                    return Err(invalid(format!(
+                        "replacement would change Windows access permissions on {}",
+                        path.display()
+                    )));
+                }
+            }
             recognize(path)?;
             Ok(Some(metadata.permissions()))
         }
