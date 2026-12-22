@@ -1,0 +1,130 @@
+use super::file_digest;
+use crate::error::{GrokOzempicError, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
+
+const SCHEMA: &str = "ai-ozempic-artifact-receipt";
+const SCHEMA_VERSION: u32 = 1;
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ArtifactReceipt {
+    pub schema: String,
+    pub schema_version: u32,
+    pub dry_run: bool,
+    pub model_payload: ModelPayloadStatus,
+    pub files: Vec<ArtifactReceiptFile>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelPayloadStatus {
+    /// The metadata emitter wrote no model weight files.
+    Absent,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactReceiptFile {
+    pub path: String,
+    pub byte_count: u64,
+    pub sha256: String,
+}
+
+pub(super) fn invalidate(path: &Path) -> Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+pub(super) fn build(root: &Path, dry_run: bool, emitted: &[&str]) -> Result<ArtifactReceipt> {
+    let files = emitted
+        .iter()
+        .map(|path| measure(root, path))
+        .collect::<Result<_>>()?;
+    Ok(ArtifactReceipt {
+        schema: SCHEMA.into(),
+        schema_version: SCHEMA_VERSION,
+        dry_run,
+        model_payload: ModelPayloadStatus::Absent,
+        files,
+    })
+}
+
+/// Recompute the size and SHA-256 of every file named by a v1 receipt.
+///
+/// Paths are relative to the directory containing the receipt. Verification
+/// checks the recorded bytes, with no claim about model weights or fidelity.
+pub fn verify_artifact_receipt(receipt_path: &Path) -> Result<ArtifactReceipt> {
+    let bytes = fs::read(receipt_path)?;
+    let receipt: ArtifactReceipt = serde_json::from_slice(&bytes).map_err(|e| {
+        invalid(format!(
+            "failed to parse receipt {}: {e}",
+            receipt_path.display()
+        ))
+    })?;
+    if receipt.schema != SCHEMA || receipt.schema_version != SCHEMA_VERSION {
+        return Err(invalid("unsupported artifact receipt schema"));
+    }
+    if receipt.files.is_empty() {
+        return Err(invalid("artifact receipt lists no emitted files"));
+    }
+
+    let root = receipt_path.parent().unwrap_or_else(|| Path::new("."));
+    let mut seen = BTreeSet::new();
+    for expected in &receipt.files {
+        if !seen.insert(expected.path.to_ascii_lowercase()) {
+            return Err(invalid(format!(
+                "duplicate receipt path: {}",
+                expected.path
+            )));
+        }
+        let actual = measure(root, &expected.path)?;
+        if actual != *expected {
+            return Err(invalid(format!(
+                "receipt mismatch for {}: expected {} bytes, sha256 {}; got {} bytes, sha256 {}",
+                expected.path,
+                expected.byte_count,
+                expected.sha256,
+                actual.byte_count,
+                actual.sha256
+            )));
+        }
+    }
+    Ok(receipt)
+}
+
+fn measure(root: &Path, relative: &str) -> Result<ArtifactReceiptFile> {
+    // V1 emitters only write ASCII basenames. Apply the same rules on Windows
+    // and Unix so a receipt cannot redirect a verifier outside its directory.
+    if relative.is_empty()
+        || relative.starts_with('.')
+        || relative.ends_with('.')
+        || !relative
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return Err(invalid(format!("invalid receipt path: {relative:?}")));
+    }
+
+    let path = root.join(relative);
+    let metadata = fs::symlink_metadata(&path)
+        .map_err(|e| invalid(format!("cannot inspect receipt file {relative}: {e}")))?;
+    if !metadata.file_type().is_file() {
+        return Err(invalid(format!(
+            "receipt path is not a regular file: {relative}"
+        )));
+    }
+    let (byte_count, sha256) = file_digest(&path)?;
+    Ok(ArtifactReceiptFile {
+        path: relative.into(),
+        byte_count,
+        sha256,
+    })
+}
+
+fn invalid(message: impl Into<String>) -> GrokOzempicError {
+    GrokOzempicError::ArtifactValidation(message.into())
+}

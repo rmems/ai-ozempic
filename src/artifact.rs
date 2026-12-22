@@ -1,3 +1,9 @@
+mod receipt;
+
+pub use receipt::{
+    ArtifactReceipt, ArtifactReceiptFile, ModelPayloadStatus, verify_artifact_receipt,
+};
+
 use crate::core::dry_run::OperationKind;
 use crate::core::manifest::{DissectManifest, parse_manifest_bytes};
 use crate::core::stream::{GROK1_BLOCK_COUNT, GROK1_EXPERT_COUNT};
@@ -149,6 +155,15 @@ pub fn validate_ingest_path(
 }
 
 pub fn convert_grok1(options: ConvertOptions<'_>) -> Result<ArtifactIndex> {
+    convert_grok1_inner(options, false)
+}
+
+/// Run the metadata emitter and write a byte receipt for this run's outputs.
+pub fn convert_grok1_with_receipt(options: ConvertOptions<'_>) -> Result<ArtifactIndex> {
+    convert_grok1_inner(options, true)
+}
+
+fn convert_grok1_inner(options: ConvertOptions<'_>, emit_receipt: bool) -> Result<ArtifactIndex> {
     let manifest = validate_ingest_path(options.manifest, options.checkpoint)?;
     validate_grok1_manifest_identity(&manifest)?;
     if options.format != GROK1_ARTIFACT_FORMAT {
@@ -166,12 +181,21 @@ pub fn convert_grok1(options: ConvertOptions<'_>) -> Result<ArtifactIndex> {
         options.manifest,
         &index,
         &warnings,
-        options.dry_run,
+        emit_receipt,
     )?;
     Ok(index)
 }
 
 pub fn smoke_grok1(options: SmokeOptions<'_>) -> Result<ArtifactIndex> {
+    smoke_grok1_inner(options, false)
+}
+
+/// Run the metadata emitter and write a byte receipt for this run's outputs.
+pub fn smoke_grok1_with_receipt(options: SmokeOptions<'_>) -> Result<ArtifactIndex> {
+    smoke_grok1_inner(options, true)
+}
+
+fn smoke_grok1_inner(options: SmokeOptions<'_>, emit_receipt: bool) -> Result<ArtifactIndex> {
     let manifest = validate_ingest_path(options.manifest, options.checkpoint)?;
     validate_grok1_manifest_identity(&manifest)?;
     if options.block >= GROK1_BLOCK_COUNT as usize {
@@ -198,7 +222,7 @@ pub fn smoke_grok1(options: SmokeOptions<'_>) -> Result<ArtifactIndex> {
         options.output_root,
         &index,
         &planned_warnings(),
-        options.dry_run,
+        emit_receipt,
     )?;
     Ok(index)
 }
@@ -327,7 +351,12 @@ fn load_checksums_file(path: &Path) -> Result<BTreeMap<String, String>> {
 }
 
 fn sha256_file(path: &Path) -> Result<String> {
+    Ok(file_digest(path)?.1)
+}
+
+fn file_digest(path: &Path) -> Result<(u64, String)> {
     let mut file = fs::File::open(path)?;
+    let mut byte_count = 0;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 8192];
     loop {
@@ -335,9 +364,10 @@ fn sha256_file(path: &Path) -> Result<String> {
         if read == 0 {
             break;
         }
+        byte_count += read as u64;
         hasher.update(&buf[..read]);
     }
-    Ok(hex_lower(&hasher.finalize()))
+    Ok((byte_count, hex_lower(&hasher.finalize())))
 }
 
 /// Lowercase hex for a digest.
@@ -1258,49 +1288,90 @@ fn write_conversion_outputs(
     manifest_path: &Path,
     index: &ArtifactIndex,
     warnings: &[WarningRecord],
-    dry_run: bool,
+    emit_receipt: bool,
 ) -> Result<()> {
     fs::create_dir_all(output_root)?;
-    fs::copy(manifest_path, output_root.join("manifest.used.json"))?;
-    write_json(output_root.join("artifact.index.json"), index)?;
+    let receipt_path = output_root.join("artifact.receipt.json");
+    if emit_receipt {
+        receipt::invalidate(&receipt_path)?;
+    }
+    let manifest = "manifest.used.json";
+    let index_path = "artifact.index.json";
+    let warning_path = "warnings.json";
+    let summary = "conversion.summary.md";
+
+    fs::copy(manifest_path, output_root.join(manifest))?;
+    write_json(output_root.join(index_path), index)?;
     write_json(
         output_root.join(PLAN_FINGERPRINTS_FILE),
         &plan_fingerprint_map(index),
     )?;
-    write_json(output_root.join("warnings.json"), warnings)?;
-    if !dry_run {
-        fs::write(
-            output_root.join("artifact.saaq-g1-v0.meta"),
-            artifact_meta(index),
-        )?;
-    }
-    fs::write(
-        output_root.join("conversion.summary.md"),
-        conversion_summary(index),
-    )?;
-    Ok(())
+    write_json(output_root.join(warning_path), warnings)?;
+    fs::write(output_root.join(summary), conversion_summary(index))?;
+    finish_metadata_outputs(
+        output_root,
+        index,
+        emit_receipt.then_some(receipt_path),
+        vec![
+            manifest,
+            index_path,
+            PLAN_FINGERPRINTS_FILE,
+            warning_path,
+            summary,
+        ],
+    )
 }
 
 fn write_smoke_outputs(
     output_root: &Path,
     index: &ArtifactIndex,
     warnings: &[WarningRecord],
-    dry_run: bool,
+    emit_receipt: bool,
 ) -> Result<()> {
     fs::create_dir_all(output_root)?;
-    write_json(output_root.join("smoke.index.json"), index)?;
+    let receipt_path = output_root.join("smoke.receipt.json");
+    if emit_receipt {
+        receipt::invalidate(&receipt_path)?;
+    }
+    let index_path = "smoke.index.json";
+    let warning_path = "smoke.warnings.json";
+    let summary = "smoke.summary.md";
+
+    write_json(output_root.join(index_path), index)?;
     write_json(
         output_root.join(SMOKE_PLAN_FINGERPRINTS_FILE),
         &plan_fingerprint_map(index),
     )?;
-    write_json(output_root.join("smoke.warnings.json"), warnings)?;
-    if !dry_run {
-        fs::write(
-            output_root.join("artifact.saaq-g1-v0.meta"),
-            artifact_meta(index),
-        )?;
+    write_json(output_root.join(warning_path), warnings)?;
+    fs::write(output_root.join(summary), smoke_summary(index))?;
+    finish_metadata_outputs(
+        output_root,
+        index,
+        emit_receipt.then_some(receipt_path),
+        vec![
+            index_path,
+            SMOKE_PLAN_FINGERPRINTS_FILE,
+            warning_path,
+            summary,
+        ],
+    )
+}
+
+fn finish_metadata_outputs(
+    output_root: &Path,
+    index: &ArtifactIndex,
+    receipt_path: Option<PathBuf>,
+    mut emitted: Vec<&str>,
+) -> Result<()> {
+    if !index.dry_run {
+        let meta = "artifact.saaq-g1-v0.meta";
+        fs::write(output_root.join(meta), artifact_meta(index))?;
+        emitted.push(meta);
     }
-    fs::write(output_root.join("smoke.summary.md"), smoke_summary(index))?;
+    if let Some(path) = receipt_path {
+        let receipt = receipt::build(output_root, index.dry_run, &emitted)?;
+        write_json(path, &receipt)?;
+    }
     Ok(())
 }
 
@@ -1488,6 +1559,88 @@ mod tests {
         })
         .expect("convert");
         (out, index)
+    }
+
+    #[test]
+    fn portable_artifact_receipt_survives_move_and_rejects_same_size_tampering() {
+        let dir = temp_dir("portable_receipt");
+        let manifest = write_manifest(&dir);
+        let output = dir.join("output");
+        fs::create_dir_all(&output).expect("output dir");
+        fs::write(output.join("stale-weights.bin"), b"old weights").expect("stale weights");
+        fs::write(output.join("artifact.saaq-g1-v0.meta"), b"old metadata")
+            .expect("stale metadata");
+        let options = ConvertOptions {
+            checkpoint: None,
+            manifest: &manifest,
+            output_root: &output,
+            format: GROK1_ARTIFACT_FORMAT,
+            protect_routers: true,
+            protect_norms: true,
+            dry_run: true,
+        };
+        convert_grok1_with_receipt(options).expect("dry-run receipt");
+
+        let moved = dir.join("relocated");
+        fs::rename(output, &moved).expect("relocate output");
+        let path = moved.join("artifact.receipt.json");
+        let receipt = verify_artifact_receipt(&path).expect("verify at new location");
+        assert!(receipt.dry_run);
+        assert_eq!(receipt.model_payload, ModelPayloadStatus::Absent);
+        assert_eq!(
+            receipt
+                .files
+                .iter()
+                .map(|file| file.path.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "manifest.used.json",
+                "artifact.index.json",
+                "plan_fingerprints.json",
+                "warnings.json",
+                "conversion.summary.md"
+            ]
+        );
+        let summary = moved.join("conversion.summary.md");
+        let mut bytes = fs::read(&summary).expect("read summary");
+        bytes[0] ^= 1;
+        fs::write(summary, bytes).expect("alter summary without changing size");
+        let error = verify_artifact_receipt(&path).expect_err("reject altered output");
+        assert!(
+            error
+                .to_string()
+                .contains("receipt mismatch for conversion.summary.md")
+        );
+    }
+
+    #[test]
+    fn portable_artifact_receipt_smoke_labels_metadata_only_output() {
+        let dir = temp_dir("smoke_receipt");
+        let manifest = write_manifest(&dir);
+        let options = || SmokeOptions {
+            checkpoint: None,
+            manifest: &manifest,
+            block: 0,
+            include_embedding: false,
+            include_final_norm: false,
+            output_root: &dir,
+            dry_run: false,
+        };
+        let path = dir.join("smoke.receipt.json");
+        smoke_grok1(options()).expect("ordinary smoke output");
+        assert!(!path.exists());
+        smoke_grok1_with_receipt(options()).expect("smoke receipt");
+        let receipt = verify_artifact_receipt(&path).expect("verify smoke outputs");
+        assert!(!receipt.dry_run);
+        assert_eq!(receipt.model_payload, ModelPayloadStatus::Absent);
+        let meta = receipt
+            .files
+            .iter()
+            .find(|file| file.path == "artifact.saaq-g1-v0.meta")
+            .expect("receipt includes actual .meta output");
+        assert!(meta.byte_count > 0);
+        fs::remove_file(dir.join(&meta.path)).expect("remove metadata output");
+        assert!(verify_artifact_receipt(&path).is_err());
     }
 
     fn full_validation_report(
