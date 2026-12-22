@@ -66,6 +66,21 @@ fn check_previous(
 ) -> Result<Option<fs::Permissions>> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_file() => {
+            // Replacing the inode would silently discard a file-specific ACL.
+            #[cfg(target_os = "linux")]
+            {
+                use rustix::io::Errno;
+                match rustix::fs::lgetxattr(path, "system.posix_acl_access", &mut [0u8; 1][..]) {
+                    Err(Errno::NODATA | Errno::NOTSUP) => {}
+                    Ok(_) | Err(Errno::RANGE) => {
+                        return Err(invalid(format!(
+                            "cannot preserve the access ACL on {}. Use a fresh output directory",
+                            path.display()
+                        )));
+                    }
+                    Err(e) => return Err(std::io::Error::from(e).into()),
+                }
+            }
             recognize(path)?;
             Ok(Some(metadata.permissions()))
         }
@@ -86,16 +101,9 @@ pub(super) fn clear_previous_output(
 ) -> Result<OutputPermissions> {
     let receipt = check_previous(receipt_path, |path| read_receipt(path).map(|_| ()))?;
     let summary = check_previous(summary_path, recognize_summary)?;
-    // An interrupted run can leave its index after invalidating both files.
-    // Their old modes are unknown. Do not broaden access on the retry.
+    // A retry may find just one output after an interrupted publication.
     #[cfg(unix)]
-    if receipt.is_none() && summary.is_none() && index_path.try_exists()? {
-        use std::os::unix::fs::PermissionsExt;
-        return Ok(OutputPermissions {
-            summary: Some(fs::Permissions::from_mode(0o600)),
-            receipt: Some(fs::Permissions::from_mode(0o600)),
-        });
-    }
+    let recovering = summary.is_some() || receipt.is_some() || index_path.try_exists()?;
     #[cfg(not(unix))]
     let _ = index_path;
     if receipt.is_some() {
@@ -104,6 +112,17 @@ pub(super) fn clear_previous_output(
     if summary.is_some() {
         fs::remove_file(summary_path)?;
     }
+    #[cfg(unix)]
+    let (summary, receipt) = if recovering {
+        use std::os::unix::fs::PermissionsExt;
+        let private = || fs::Permissions::from_mode(0o600);
+        (
+            summary.or_else(|| Some(private())),
+            receipt.or_else(|| Some(private())),
+        )
+    } else {
+        (summary, receipt)
+    };
     Ok(OutputPermissions { summary, receipt })
 }
 
@@ -167,7 +186,7 @@ pub(super) fn publish_summary(
     })
 }
 
-fn publish_file(
+pub(super) fn publish_file(
     path: &Path,
     permissions: Option<fs::Permissions>,
     write: impl FnOnce(&mut fs::File) -> Result<()>,
