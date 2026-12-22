@@ -163,8 +163,9 @@ If access is denied, restore access or use a fresh output directory.
 On Unix, use a private directory and `umask 077` for private runs and retries.
 A stricter umask can narrow access on replacement. If an index or either
 output remains, a missing summary or receipt defaults to owner-only access.
-Linux refuses to replace a summary or receipt with a POSIX access ACL.
-Use a fresh directory instead.
+On Linux, use an output directory without a default POSIX ACL. Both commands
+check this before writing and refuse to replace summaries or receipts that
+have an access ACL.
 
 Model fidelity evaluation stays with Magere Brug.
 
