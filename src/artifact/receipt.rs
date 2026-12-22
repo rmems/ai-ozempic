@@ -110,12 +110,22 @@ fn check_previous(
         Ok(metadata) if metadata.file_type().is_file() => {
             #[cfg(target_os = "linux")]
             reject_acl(path, "system.posix_acl_access")?;
+            // Check what a new sibling inherits before unlinking either file.
+            #[cfg(any(unix, windows))]
+            let probe = tempfile::NamedTempFile::new_in(path.parent().expect("output directory"))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                let new = probe.as_file().metadata()?;
+                if (metadata.uid(), metadata.gid()) != (new.uid(), new.gid()) {
+                    return Err(invalid(format!(
+                        "replacement would change owner or group on {}",
+                        path.display()
+                    )));
+                }
+            }
             #[cfg(windows)]
             {
-                // Compare against an empty file created the same way as the
-                // replacement, before unlinking either previous output.
-                let probe =
-                    tempfile::NamedTempFile::new_in(path.parent().expect("output directory"))?;
                 if access_descriptor(&fs::File::open(path)?)? != access_descriptor(probe.as_file())?
                 {
                     return Err(invalid(format!(
