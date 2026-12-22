@@ -138,8 +138,9 @@ the listed bytes. Use separate output directories for non-dry conversion and
 smoke runs when both need receipts. An existing receipt protects its shared
 metadata file from the other command.
 Rerunning a command replaces its prior receipt or removes it if the flag is
-omitted. Use a trusted directory and finish all writes before verifying. Run
-only one instance of a given command per output directory at a time.
+omitted. When either command emits a receipt, run conversion and smoke
+sequentially in a shared directory, or give concurrent runs separate
+directories. Verify receipts after all writes finish in a trusted directory.
 Model fidelity evaluation stays with Magere Brug.
 
 
