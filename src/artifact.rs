@@ -1368,20 +1368,11 @@ fn recognize_previous_summary(
     render: fn(&ArtifactIndex) -> String,
 ) -> Result<()> {
     let existing = fs::read(path)?;
-    let recognized = match fs::read(index_path) {
-        Ok(bytes) => {
-            let index: ArtifactIndex = serde_json::from_slice(&bytes).map_err(|error| {
-                GrokOzempicError::ArtifactValidation(format!(
-                    "could not read previous index {}: {error}",
-                    index_path.display()
-                ))
-            })?;
-            existing == render(&index).as_bytes()
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+    let recognized = match read_previous_index(index_path)? {
+        Some(index) => existing == render(&index).as_bytes(),
+        None => {
             existing == incoming_summary.as_bytes() || receipt::records_file(receipt_path, path)?
         }
-        Err(error) => return Err(error.into()),
     };
     if !recognized {
         return Err(GrokOzempicError::ArtifactValidation(format!(
@@ -1391,6 +1382,20 @@ fn recognize_previous_summary(
         )));
     }
     Ok(())
+}
+
+fn read_previous_index(path: &Path) -> Result<Option<ArtifactIndex>> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_file() => {
+            Ok(serde_json::from_slice(&fs::read(path)?).ok())
+        }
+        Ok(_) => Err(GrokOzempicError::ArtifactValidation(format!(
+            "previous index is not a regular file: {}",
+            path.display()
+        ))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn finish_metadata_outputs(
