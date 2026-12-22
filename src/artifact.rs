@@ -1,3 +1,9 @@
+mod receipt;
+
+pub use receipt::{
+    ArtifactReceipt, ArtifactReceiptFile, ModelPayloadStatus, verify_artifact_receipt,
+};
+
 use crate::core::dry_run::OperationKind;
 use crate::core::manifest::{DissectManifest, parse_manifest_bytes};
 use crate::core::stream::{GROK1_BLOCK_COUNT, GROK1_EXPERT_COUNT};
@@ -7,7 +13,7 @@ use crate::types::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
@@ -151,8 +157,20 @@ pub fn validate_ingest_path(
 }
 
 pub fn convert_grok1(options: ConvertOptions<'_>) -> Result<ArtifactIndex> {
-    let manifest = validate_ingest_path(options.manifest, options.checkpoint)?;
-    validate_grok1_manifest_identity(&manifest)?;
+    convert_grok1_inner(options, false)
+}
+
+/// Run the metadata emitter and write a byte receipt for this run's outputs.
+pub fn convert_grok1_with_receipt(options: ConvertOptions<'_>) -> Result<ArtifactIndex> {
+    convert_grok1_inner(options, true)
+}
+
+fn convert_grok1_inner(options: ConvertOptions<'_>, emit_receipt: bool) -> Result<ArtifactIndex> {
+    validate_ingest_path(options.manifest, options.checkpoint)?;
+    reject_manifest_alias(
+        options.manifest,
+        &options.output_root.join("artifact.receipt.json"),
+    )?;
     if options.format != GROK1_ARTIFACT_FORMAT {
         return Err(AiOzempicError::ArtifactValidation(format!(
             "unsupported Grok-1 artifact format: got {}, expected {}",
@@ -168,14 +186,26 @@ pub fn convert_grok1(options: ConvertOptions<'_>) -> Result<ArtifactIndex> {
         options.manifest,
         &index,
         &warnings,
-        options.dry_run,
+        emit_receipt,
     )?;
     Ok(index)
 }
 
 pub fn smoke_grok1(options: SmokeOptions<'_>) -> Result<ArtifactIndex> {
-    let manifest = validate_ingest_path(options.manifest, options.checkpoint)?;
-    validate_grok1_manifest_identity(&manifest)?;
+    smoke_grok1_inner(options, false)
+}
+
+/// Run the metadata emitter and write a byte receipt for this run's outputs.
+pub fn smoke_grok1_with_receipt(options: SmokeOptions<'_>) -> Result<ArtifactIndex> {
+    smoke_grok1_inner(options, true)
+}
+
+fn smoke_grok1_inner(options: SmokeOptions<'_>, emit_receipt: bool) -> Result<ArtifactIndex> {
+    validate_ingest_path(options.manifest, options.checkpoint)?;
+    reject_manifest_alias(
+        options.manifest,
+        &options.output_root.join("smoke.receipt.json"),
+    )?;
     if options.block >= GROK1_BLOCK_COUNT as usize {
         return Err(AiOzempicError::ArtifactValidation(format!(
             "smoke block {} is outside Grok-1 range 0..{}",
@@ -200,7 +230,7 @@ pub fn smoke_grok1(options: SmokeOptions<'_>) -> Result<ArtifactIndex> {
         options.output_root,
         &index,
         &planned_warnings(),
-        options.dry_run,
+        emit_receipt,
     )?;
     Ok(index)
 }
@@ -261,6 +291,20 @@ pub fn validate_grok1_artifact(
         return Err(AiOzempicError::ArtifactValidation(message));
     }
     Ok(report)
+}
+
+fn reject_manifest_alias(manifest: &Path, receipt_path: &Path) -> Result<()> {
+    match receipt_path.canonicalize() {
+        Ok(path) if path == manifest.canonicalize()? => {
+            Err(AiOzempicError::ArtifactValidation(format!(
+                "input manifest aliases the receipt output: {}",
+                receipt_path.display()
+            )))
+        }
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn validate_grok1_manifest_identity(manifest: &DissectManifest) -> Result<()> {
@@ -329,7 +373,12 @@ fn load_checksums_file(path: &Path) -> Result<BTreeMap<String, String>> {
 }
 
 fn sha256_file(path: &Path) -> Result<String> {
+    Ok(file_digest(path)?.1)
+}
+
+fn file_digest(path: &Path) -> Result<(u64, String)> {
     let mut file = fs::File::open(path)?;
+    let mut byte_count = 0;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 8192];
     loop {
@@ -337,9 +386,10 @@ fn sha256_file(path: &Path) -> Result<String> {
         if read == 0 {
             break;
         }
+        byte_count += read as u64;
         hasher.update(&buf[..read]);
     }
-    Ok(hex_lower(&hasher.finalize()))
+    Ok((byte_count, hex_lower(&hasher.finalize())))
 }
 
 /// Lowercase hex for a digest.
@@ -700,21 +750,76 @@ fn validate_full_expected_entries(
     Ok(())
 }
 
+#[derive(Default)]
+struct BlockCounts {
+    tensors: usize,
+    expert_families: usize,
+    routers: usize,
+    norms: usize,
+    projections: usize,
+}
+
+impl BlockCounts {
+    fn record(&mut self, entry: &ArtifactIndexEntry) {
+        self.tensors += 1;
+        self.expert_families += usize::from(entry.kind.starts_with("moe_expert"));
+        self.routers += usize::from(entry.kind == "router");
+        self.norms += usize::from(entry.kind == "block_norm");
+        self.projections += usize::from(entry.kind.starts_with("attn_proj_i8"));
+    }
+
+    fn validate(&self, block: usize, failures: &mut Vec<FailureRecord>) {
+        let mut check = |category: &str, label: &str, expected: usize, actual: usize| {
+            if actual != expected {
+                failures.push(failure(
+                    category,
+                    None,
+                    format!("block_{block:03} expected {expected} {label}, got {actual}"),
+                ));
+            }
+        };
+        check(
+            "missing_tensor",
+            "tensors",
+            GROK1_BLOCK_TENSORS,
+            self.tensors,
+        );
+        check(
+            "expert_family_missing",
+            "expert families",
+            GROK1_EXPERT_FAMILIES_PER_BLOCK,
+            self.expert_families,
+        );
+        check("router_count_mismatch", "router", 1, self.routers);
+        check(
+            "missing_tensor",
+            "block norms",
+            GROK1_NORMS_PER_BLOCK,
+            self.norms,
+        );
+        check(
+            "missing_tensor",
+            "attention projection (attn_proj_i8) tensors",
+            GROK1_UNKNOWN_DENSE_PER_BLOCK,
+            self.projections,
+        );
+    }
+}
+
 fn validate_smoke_entries(
     entries: &[ArtifactIndexEntry],
     block: usize,
     include_embedding: bool,
     include_final_norm: bool,
 ) -> Result<()> {
-    let block_entries: Vec<_> = entries
-        .iter()
-        .filter(|entry| entry.block == Some(block))
-        .collect();
-    if block_entries.len() != GROK1_BLOCK_TENSORS {
+    let mut counts = BlockCounts::default();
+    for entry in entries.iter().filter(|entry| entry.block == Some(block)) {
+        counts.record(entry);
+    }
+    if counts.tensors != GROK1_BLOCK_TENSORS {
         return Err(AiOzempicError::ArtifactValidation(format!(
             "smoke block_{block:03} tensor count mismatch: expected {}, got {}",
-            GROK1_BLOCK_TENSORS,
-            block_entries.len()
+            GROK1_BLOCK_TENSORS, counts.tensors
         )));
     }
     if include_embedding
@@ -735,19 +840,13 @@ fn validate_smoke_entries(
             "smoke run requested final norm but it is absent from smoke index".to_string(),
         ));
     }
-    let router_count = block_entries
-        .iter()
-        .filter(|entry| entry.kind == "router")
-        .count();
+    let router_count = counts.routers;
     if router_count != 1 {
         return Err(AiOzempicError::ArtifactValidation(format!(
             "smoke block_{block:03} router count mismatch: expected 1, got {router_count}"
         )));
     }
-    let expert_families = block_entries
-        .iter()
-        .filter(|entry| entry.kind.starts_with("moe_expert"))
-        .count();
+    let expert_families = counts.expert_families;
     if expert_families != GROK1_EXPERT_FAMILIES_PER_BLOCK {
         return Err(AiOzempicError::ArtifactValidation(format!(
             "smoke block_{block:03} expert family count mismatch: expected {}, got {}",
@@ -767,14 +866,27 @@ fn build_validation_report(
 ) -> ValidationReport {
     let mut failures = Vec::new();
     let warnings = planned_warnings();
-    let mut names = HashSet::new();
     let mut duplicates = BTreeSet::new();
     let mut actual_names = BTreeSet::new();
+
+    // Full indexes must account for missing blocks. Smoke reports only
+    // validate observed blocks. Keep both in ascending diagnostic order.
+    let full = index.mode == "full";
+    let mut blocks = BTreeMap::<usize, BlockCounts>::new();
+    if full {
+        for block in 0..GROK1_BLOCK_COUNT as usize {
+            blocks.insert(block, BlockCounts::default());
+        }
+    }
     for entry in &index.entries {
-        if !names.insert(entry.source_tensor_name.as_str()) {
+        if let Some(block) = entry.block
+            && (!full || block < GROK1_BLOCK_COUNT as usize)
+        {
+            blocks.entry(block).or_default().record(entry);
+        }
+        if !actual_names.insert(&entry.source_tensor_name) {
             duplicates.insert(entry.source_tensor_name.clone());
         }
-        actual_names.insert(entry.source_tensor_name.clone());
     }
     for duplicate in duplicates {
         failures.push(failure(
@@ -821,7 +933,7 @@ fn build_validation_report(
             "artifact index model_family is not grok-1",
         ));
     }
-    if index.mode == "full" && index.entries.len() != GROK1_TENSOR_TOTAL {
+    if full && index.entries.len() != GROK1_TENSOR_TOTAL {
         failures.push(failure(
             "missing_tensor",
             None,
@@ -851,15 +963,15 @@ fn build_validation_report(
         ));
     }
     if let Some(expected_entries) = expected_entries {
-        let expected_names: BTreeSet<_> = expected_entries.keys().cloned().collect();
-        for missing in expected_names.difference(&actual_names) {
+        let expected_names: BTreeSet<_> = expected_entries.keys().collect();
+        for &missing in expected_names.difference(&actual_names) {
             failures.push(failure(
                 "missing_tensor",
                 Some(missing.clone()),
                 "expected tensor is missing from artifact index",
             ));
         }
-        for unexpected in actual_names.difference(&expected_names) {
+        for &unexpected in actual_names.difference(&expected_names) {
             failures.push(failure(
                 "manifest_artifact_mismatch",
                 Some(unexpected.clone()),
@@ -1039,87 +1151,10 @@ fn build_validation_report(
         }
     }
 
-    let mut expert_association_count = 0usize;
-    let blocks: Vec<_> = if index.mode == "full" {
-        (0..GROK1_BLOCK_COUNT as usize).collect()
-    } else {
-        index
-            .entries
-            .iter()
-            .filter_map(|entry| entry.block)
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect()
-    };
-    for block in blocks {
-        let block_entries: Vec<_> = index
-            .entries
-            .iter()
-            .filter(|entry| entry.block == Some(block))
-            .collect();
-        if block_entries.len() != GROK1_BLOCK_TENSORS {
-            failures.push(failure(
-                "missing_tensor",
-                None,
-                format!(
-                    "block_{block:03} expected {GROK1_BLOCK_TENSORS} tensors, got {}",
-                    block_entries.len()
-                ),
-            ));
-        }
-        let families = index
-            .entries
-            .iter()
-            .filter(|entry| entry.block == Some(block) && entry.kind.starts_with("moe_expert"))
-            .count();
-        if families != GROK1_EXPERT_FAMILIES_PER_BLOCK {
-            failures.push(failure(
-                "expert_family_missing",
-                None,
-                format!(
-                    "block_{block:03} expected {} expert families, got {families}",
-                    GROK1_EXPERT_FAMILIES_PER_BLOCK
-                ),
-            ));
-        }
-        let router_count = block_entries
-            .iter()
-            .filter(|entry| entry.kind == "router")
-            .count();
-        if router_count != 1 {
-            failures.push(failure(
-                "router_count_mismatch",
-                None,
-                format!("block_{block:03} expected 1 router, got {router_count}"),
-            ));
-        }
-        let norm_count = block_entries
-            .iter()
-            .filter(|entry| entry.kind == "block_norm")
-            .count();
-        if norm_count != GROK1_NORMS_PER_BLOCK {
-            failures.push(failure(
-                "missing_tensor",
-                None,
-                format!(
-                    "block_{block:03} expected {GROK1_NORMS_PER_BLOCK} block norms, got {norm_count}"
-                ),
-            ));
-        }
-        let attn_proj_i8_count = block_entries
-            .iter()
-            .filter(|entry| entry.kind.starts_with("attn_proj_i8"))
-            .count();
-        if attn_proj_i8_count != GROK1_UNKNOWN_DENSE_PER_BLOCK {
-            failures.push(failure(
-                "missing_tensor",
-                None,
-                format!(
-                    "block_{block:03} expected {GROK1_UNKNOWN_DENSE_PER_BLOCK} attention projection (attn_proj_i8) tensors, got {attn_proj_i8_count}"
-                ),
-            ));
-        }
-        expert_association_count += families * GROK1_EXPERT_COUNT as usize;
+    let mut expert_association_count = 0;
+    for (block, counts) in blocks {
+        counts.validate(block, &mut failures);
+        expert_association_count += counts.expert_families * GROK1_EXPERT_COUNT as usize;
     }
 
     let source_total_bytes: u64 = index.entries.iter().map(|entry| entry.byte_len).sum();
@@ -1143,7 +1178,7 @@ fn build_validation_report(
             ),
         ));
     }
-    if index.mode == "full" && source_total_bytes != GROK1_TENSOR_TOTAL_BYTES {
+    if full && source_total_bytes != GROK1_TENSOR_TOTAL_BYTES {
         failures.push(failure(
             "byte_mismatch",
             None,
@@ -1212,7 +1247,7 @@ fn build_validation_report(
 
     ValidationReport {
         status: if failures.is_empty() { "PASS" } else { "FAIL" }.to_string(),
-        source_tensor_count: if index.mode == "full" {
+        source_tensor_count: if full {
             GROK1_TENSOR_TOTAL
         } else {
             index.entries.len()
@@ -1260,49 +1295,161 @@ fn write_conversion_outputs(
     manifest_path: &Path,
     index: &ArtifactIndex,
     warnings: &[WarningRecord],
-    dry_run: bool,
+    emit_receipt: bool,
 ) -> Result<()> {
     fs::create_dir_all(output_root)?;
-    fs::copy(manifest_path, output_root.join("manifest.used.json"))?;
-    write_json(output_root.join("artifact.index.json"), index)?;
+    receipt::guard_shared_metadata(index.dry_run, &output_root.join("smoke.receipt.json"))?;
+    let receipt_path = output_root.join("artifact.receipt.json");
+    let manifest = "manifest.used.json";
+    let index_path = "artifact.index.json";
+    let warning_path = "warnings.json";
+    let summary = "conversion.summary.md";
+    let summary_text = conversion_summary(index);
+    let permissions =
+        receipt::clear_previous_output(&receipt_path, &output_root.join(summary), |path| {
+            recognize_previous_summary(
+                path,
+                &output_root.join(index_path),
+                &receipt_path,
+                &summary_text,
+                conversion_summary,
+            )
+        })?;
+
+    fs::copy(manifest_path, output_root.join(manifest))?;
+    write_json(output_root.join(index_path), index)?;
     write_json(
         output_root.join(PLAN_FINGERPRINTS_FILE),
         &plan_fingerprint_map(index),
     )?;
-    write_json(output_root.join("warnings.json"), warnings)?;
-    if !dry_run {
-        fs::write(
-            output_root.join("artifact.saaq-g1-v0.meta"),
-            artifact_meta(index),
-        )?;
-    }
-    fs::write(
-        output_root.join("conversion.summary.md"),
-        conversion_summary(index),
-    )?;
-    Ok(())
+    write_json(output_root.join(warning_path), warnings)?;
+    finish_metadata_outputs(
+        output_root,
+        index,
+        emit_receipt.then_some(receipt_path),
+        (summary, summary_text),
+        permissions,
+        vec![manifest, index_path, PLAN_FINGERPRINTS_FILE, warning_path],
+    )
 }
 
 fn write_smoke_outputs(
     output_root: &Path,
     index: &ArtifactIndex,
     warnings: &[WarningRecord],
-    dry_run: bool,
+    emit_receipt: bool,
 ) -> Result<()> {
     fs::create_dir_all(output_root)?;
-    write_json(output_root.join("smoke.index.json"), index)?;
+    receipt::guard_shared_metadata(index.dry_run, &output_root.join("artifact.receipt.json"))?;
+    let receipt_path = output_root.join("smoke.receipt.json");
+    let index_path = "smoke.index.json";
+    let warning_path = "smoke.warnings.json";
+    let summary = "smoke.summary.md";
+    let summary_text = smoke_summary(index);
+    let permissions =
+        receipt::clear_previous_output(&receipt_path, &output_root.join(summary), |path| {
+            recognize_previous_summary(
+                path,
+                &output_root.join(index_path),
+                &receipt_path,
+                &summary_text,
+                smoke_summary,
+            )
+        })?;
+
+    write_json(output_root.join(index_path), index)?;
     write_json(
         output_root.join(SMOKE_PLAN_FINGERPRINTS_FILE),
         &plan_fingerprint_map(index),
     )?;
-    write_json(output_root.join("smoke.warnings.json"), warnings)?;
-    if !dry_run {
-        fs::write(
-            output_root.join("artifact.saaq-g1-v0.meta"),
-            artifact_meta(index),
-        )?;
+    write_json(output_root.join(warning_path), warnings)?;
+    finish_metadata_outputs(
+        output_root,
+        index,
+        emit_receipt.then_some(receipt_path),
+        (summary, summary_text),
+        permissions,
+        vec![index_path, SMOKE_PLAN_FINGERPRINTS_FILE, warning_path],
+    )
+}
+
+fn recognize_previous_summary(
+    path: &Path,
+    index_path: &Path,
+    receipt_path: &Path,
+    incoming_summary: &str,
+    render: fn(&ArtifactIndex) -> String,
+) -> Result<()> {
+    let existing = fs::read(path)?;
+    let recognized = match read_previous_index(index_path)? {
+        Some(index) => {
+            existing == render(&index).as_bytes() || receipt::records_file(receipt_path, path)?
+        }
+        None => {
+            existing == incoming_summary.as_bytes() || receipt::records_file(receipt_path, path)?
+        }
+    };
+    if !recognized {
+        return Err(AiOzempicError::ArtifactValidation(format!(
+            "existing file does not match the previous generated summary: {}; restore {} or use another output directory",
+            path.display(),
+            index_path.display()
+        )));
     }
-    fs::write(output_root.join("smoke.summary.md"), smoke_summary(index))?;
+    Ok(())
+}
+
+fn read_previous_index(path: &Path) -> Result<Option<ArtifactIndex>> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_file() => {
+            Ok(serde_json::from_slice(&fs::read(path)?).ok())
+        }
+        Ok(_) => Err(AiOzempicError::ArtifactValidation(format!(
+            "previous index is not a regular file: {}",
+            path.display()
+        ))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn finish_metadata_outputs(
+    output_root: &Path,
+    index: &ArtifactIndex,
+    receipt_path: Option<PathBuf>,
+    (summary_path, summary): (&'static str, String),
+    permissions: receipt::OutputPermissions,
+    mut emitted: Vec<&str>,
+) -> Result<()> {
+    if !index.dry_run {
+        let meta = "artifact.saaq-g1-v0.meta";
+        let meta_path = output_root.join(meta);
+        fs::write(&meta_path, artifact_meta(index)).map_err(|error| {
+            AiOzempicError::ArtifactValidation(format!(
+                "could not write metadata {}: {error}",
+                meta_path.display()
+            ))
+        })?;
+        emitted.push(meta);
+    }
+    receipt::publish_summary(
+        &output_root.join(summary_path),
+        &summary,
+        permissions.summary,
+    )?;
+    emitted.push(summary_path);
+    if let Some(path) = receipt_path {
+        let result = receipt::build(output_root, index.dry_run, &emitted)
+            .and_then(|receipt| receipt::publish(&path, &receipt, permissions.receipt));
+        if let Err(error) = result {
+            fs::remove_file(output_root.join(summary_path)).map_err(|cleanup| {
+                AiOzempicError::ArtifactValidation(format!(
+                    "{error}; failed to remove incomplete run summary: {cleanup}"
+                ))
+            })?;
+            return Err(error);
+        }
+    }
     Ok(())
 }
 
@@ -1453,13 +1600,16 @@ fn validation_summary(report: &ValidationReport) -> String {
 }
 
 #[cfg(test)]
+mod receipt_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::core::manifest::GROK1_BASELINE_JSON;
     use serde_json::json;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    fn temp_dir(name: &str) -> PathBuf {
+    pub(super) fn temp_dir(name: &str) -> PathBuf {
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("clock")
@@ -1469,7 +1619,7 @@ mod tests {
         path
     }
 
-    fn write_manifest(dir: &Path) -> PathBuf {
+    pub(super) fn write_manifest(dir: &Path) -> PathBuf {
         let path = dir.join("manifest.json");
         fs::write(&path, GROK1_BASELINE_JSON).expect("manifest write");
         path
@@ -1768,6 +1918,55 @@ mod tests {
         .expect("checksums write");
         let err = validate_checkpoint_checksums(&checkpoint).expect_err("symlink escape must fail");
         assert!(err.to_string().contains("resolves outside checkpoint root"));
+    }
+
+    #[test]
+    fn block_diagnostics_distinguish_full_and_observed_blocks() {
+        let mut entries = planned_grok1_entries(true, true, None).unwrap();
+        // Move one whole block outside the inventory, then drop its router.
+        let extra = GROK1_BLOCK_COUNT as usize;
+        for entry in &mut entries {
+            if entry.block == Some(2) {
+                entry.block = Some(extra);
+            }
+        }
+        entries.retain(|entry| !(entry.block == Some(extra) && entry.kind == "router"));
+        let mut index = build_index("full", GROK1_ARTIFACT_FORMAT, true, entries);
+        let diagnostics = |index: &ArtifactIndex| {
+            let report =
+                build_validation_report(index, GROK1_ARTIFACT_FORMAT, true, true, None, None);
+            let messages = report
+                .failures
+                .into_iter()
+                .map(|f| f.message)
+                .filter(|m| m.starts_with("block_"))
+                .collect::<Vec<_>>();
+            (messages, report.expert_association_count)
+        };
+        let (full, associations) = diagnostics(&index);
+        assert_eq!(
+            full,
+            [
+                "block_002 expected 12 tensors, got 0",
+                "block_002 expected 3 expert families, got 0",
+                "block_002 expected 1 router, got 0",
+                "block_002 expected 4 block norms, got 0",
+                "block_002 expected 4 attention projection (attn_proj_i8) tensors, got 0",
+            ]
+        );
+        let per_block = GROK1_EXPERT_FAMILIES_PER_BLOCK * GROK1_EXPERT_COUNT as usize;
+        assert_eq!(associations, (extra - 1) * per_block);
+
+        index.mode = "smoke".into();
+        let (smoke, associations) = diagnostics(&index);
+        assert_eq!(
+            smoke,
+            [
+                format!("block_{extra:03} expected 12 tensors, got 11"),
+                format!("block_{extra:03} expected 1 router, got 0"),
+            ]
+        );
+        assert_eq!(associations, extra * per_block);
     }
 
     #[test]

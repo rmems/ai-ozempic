@@ -6,7 +6,7 @@ mod quantize;
 use ai_ozempic::artifact::{self, ConvertOptions, GROK1_ARTIFACT_FORMAT, SmokeOptions};
 use ai_ozempic::types::QuantizationInputFormat;
 use artifacts::{ArtifactsCommands, cmd_artifacts};
-use clap::{ArgAction, Parser, Subcommand, ValueEnum};
+use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
 use quantize::cmd_quantize_goz1;
 use std::path::PathBuf;
 
@@ -60,9 +60,8 @@ enum Commands {
         #[arg(long, action = ArgAction::Set, default_value_t = true)]
         protect_norms: bool,
 
-        /// Validate and write metadata reports without creating large payload artifacts
-        #[arg(long, default_value_t = false)]
-        dry_run: bool,
+        #[command(flatten)]
+        receipt: ReceiptFlags,
     },
     /// Validate/convert a one-block Grok-1 smoke slice
     SmokeGrok1 {
@@ -90,9 +89,14 @@ enum Commands {
         #[arg(long)]
         output_root: PathBuf,
 
-        /// Validate and write metadata reports without creating large payload artifacts
-        #[arg(long, default_value_t = false)]
-        dry_run: bool,
+        #[command(flatten)]
+        receipt: ReceiptFlags,
+    },
+    /// Recompute byte counts and SHA-256 digests for files listed in a receipt
+    VerifyArtifactReceipt {
+        /// Path to artifact.receipt.json or smoke.receipt.json
+        #[arg(long)]
+        receipt: PathBuf,
     },
     /// Validate a full Grok-1 saaq-g1-v0 artifact index against the xai-dissect manifest
     ValidateGrok1Artifact {
@@ -163,6 +167,17 @@ enum Commands {
     },
 }
 
+#[derive(Args)]
+struct ReceiptFlags {
+    /// Validate and write reports without writing the .meta artifact
+    #[arg(long)]
+    dry_run: bool,
+
+    /// Write a portable SHA-256 receipt for the emitted files
+    #[arg(long)]
+    emit_receipt: bool,
+}
+
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub(crate) enum CliInputFormat {
     Safetensors,
@@ -190,15 +205,20 @@ fn run_cli(command: Commands) -> anyhow::Result<()> {
             cmd_validate_ingest(manifest, checkpoint)
         }
         Commands::ConvertGrok1 {
-            checkpoint, manifest, output_root, format, protect_routers, protect_norms, dry_run,
+            checkpoint, manifest, output_root, format, protect_routers, protect_norms, receipt,
         } => cmd_convert_grok1(
-            checkpoint, manifest, output_root, format, protect_routers, protect_norms, dry_run,
+            checkpoint, manifest, output_root, format, protect_routers, protect_norms, receipt,
         ),
         Commands::SmokeGrok1 {
-            checkpoint, manifest, block, include_embedding, include_final_norm, output_root, dry_run,
+            checkpoint, manifest, block, include_embedding, include_final_norm, output_root, receipt,
         } => cmd_smoke_grok1(
-            checkpoint, manifest, block, include_embedding, include_final_norm, output_root, dry_run,
+            checkpoint, manifest, block, include_embedding, include_final_norm, output_root, receipt,
         ),
+        Commands::VerifyArtifactReceipt { receipt } => {
+            let report = artifact::verify_artifact_receipt(&receipt)?;
+            println!("Verified {} emitted files; model payload: {}.", report.files.len(), report.model_payload);
+            Ok(())
+        }
         Commands::ValidateGrok1Artifact {
             manifest, artifact_index, plan_fingerprints, output_root, strict_router_protection,
         } => cmd_validate_grok1_artifact(
@@ -231,17 +251,22 @@ fn cmd_convert_grok1(
     format: String,
     protect_routers: bool,
     protect_norms: bool,
-    dry_run: bool,
+    receipt: ReceiptFlags,
 ) -> anyhow::Result<()> {
-    let index = artifact::convert_grok1(ConvertOptions {
+    let options = ConvertOptions {
         checkpoint: checkpoint.as_deref(),
         manifest: &manifest,
         output_root: &output_root,
         format: &format,
         protect_routers,
         protect_norms,
-        dry_run,
-    })
+        dry_run: receipt.dry_run,
+    };
+    let index = if receipt.emit_receipt {
+        artifact::convert_grok1_with_receipt(options)
+    } else {
+        artifact::convert_grok1(options)
+    }
     .map_err(|e| anyhow::anyhow!("Grok-1 conversion failed: {}", e))?;
     println!(
         "Grok-1 conversion metadata written to {} ({} tensors, {} routers).",
@@ -259,17 +284,22 @@ fn cmd_smoke_grok1(
     include_embedding: bool,
     include_final_norm: bool,
     output_root: PathBuf,
-    dry_run: bool,
+    receipt: ReceiptFlags,
 ) -> anyhow::Result<()> {
-    let index = artifact::smoke_grok1(SmokeOptions {
+    let options = SmokeOptions {
         checkpoint: checkpoint.as_deref(),
         manifest: &manifest,
         block,
         include_embedding,
         include_final_norm,
         output_root: &output_root,
-        dry_run,
-    })
+        dry_run: receipt.dry_run,
+    };
+    let index = if receipt.emit_receipt {
+        artifact::smoke_grok1_with_receipt(options)
+    } else {
+        artifact::smoke_grok1(options)
+    }
     .map_err(|e| anyhow::anyhow!("Grok-1 smoke validation failed: {}", e))?;
     println!(
         "Grok-1 smoke metadata written to {} ({} tensors, {} routers).",
