@@ -340,6 +340,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "thiserror",
+ "windows-sys",
 ]
 
 [[package]]

@@ -26,6 +26,9 @@ anyhow = { version = "1.0.102", optional = true }
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { version = "1", features = ["fs"] }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security"] }
+
 [features]
 default = []
 cli = ["dep:clap", "dep:anyhow"]

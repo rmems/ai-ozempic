@@ -379,3 +379,35 @@ fn portable_artifact_receipt_failure_removes_fresh_pass_summary() {
     assert!(!dir.join("smoke.summary.md").exists());
     assert!(!dir.join("smoke.receipt.json").exists());
 }
+
+#[cfg(windows)]
+#[test]
+fn portable_artifact_receipt_preserves_custom_windows_acl() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = write_manifest(dir.path());
+    let run = || {
+        smoke_grok1_with_receipt(SmokeOptions {
+            checkpoint: None,
+            manifest: &manifest,
+            output_root: dir.path(),
+            block: 0,
+            include_embedding: false,
+            include_final_norm: false,
+            dry_run: true,
+        })
+    };
+    run().unwrap();
+    run().expect("ordinary inherited permissions");
+    let receipt = dir.path().join("smoke.receipt.json");
+    let summary = dir.path().join("smoke.summary.md");
+    // Convert inherited entries to explicit entries without granting new access.
+    let result = std::process::Command::new("icacls.exe")
+        .arg(&summary)
+        .arg("/inheritance:d")
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    let error = run().expect_err("preserve explicit ACL").to_string();
+    assert!(error.contains("Windows access permissions"), "{error}");
+    verify_artifact_receipt(&receipt).unwrap();
+}
