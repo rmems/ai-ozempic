@@ -105,7 +105,7 @@ fn portable_artifact_receipt_smoke_labels_metadata_only_output() {
 }
 
 #[test]
-fn portable_artifact_receipt_reports_how_to_recover_from_damaged_json() {
+fn portable_artifact_receipt_reports_how_to_recover_from_invalid_receipts() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
     let manifest = write_manifest(dir);
@@ -122,15 +122,34 @@ fn portable_artifact_receipt_reports_how_to_recover_from_damaged_json() {
     let summary = dir.join("smoke.summary.md");
     smoke_grok1_with_receipt(options()).unwrap();
     let previous_summary = fs::read(&summary).unwrap();
-    fs::write(&receipt, b"{").unwrap();
+    let valid: serde_json::Value = serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
+    let mut unsupported = valid.clone();
+    unsupported["schema_version"] = json!(0);
+    let mut empty = valid;
+    empty["files"] = json!([]);
 
-    for result in [smoke_grok1_with_receipt(options()), smoke_grok1(options())] {
-        let error = result.expect_err("reject the damaged receipt").to_string();
-        assert!(error.contains("move it aside"), "{error}");
-        assert!(error.contains("use a fresh output directory"), "{error}");
+    for (bytes, reason) in [
+        (b"{".to_vec(), "failed to parse JSON"),
+        (
+            serde_json::to_vec(&unsupported).unwrap(),
+            "unsupported artifact receipt schema",
+        ),
+        (
+            serde_json::to_vec(&empty).unwrap(),
+            "artifact receipt lists no emitted files",
+        ),
+    ] {
+        fs::write(&receipt, &bytes).unwrap();
+        for result in [smoke_grok1_with_receipt(options()), smoke_grok1(options())] {
+            let error = result.expect_err("reject the invalid receipt").to_string();
+            assert!(error.contains(reason), "{error}");
+            assert!(error.contains(receipt.to_str().unwrap()), "{error}");
+            assert!(error.contains("move it aside"), "{error}");
+            assert!(error.contains("use a fresh output directory"), "{error}");
+        }
+        assert_eq!(fs::read(&receipt).unwrap(), bytes);
+        assert_eq!(fs::read(&summary).unwrap(), previous_summary);
     }
-    assert_eq!(fs::read(&receipt).unwrap(), b"{");
-    assert_eq!(fs::read(&summary).unwrap(), previous_summary);
 
     fs::rename(&receipt, dir.join("smoke.receipt.damaged.json")).unwrap();
     smoke_grok1_with_receipt(options()).unwrap();
