@@ -333,6 +333,7 @@ dependencies = [
  "half",
  "memmap2",
  "myelin-accelerator",
+ "rustix",
  "safetensors",
  "serde",
  "serde_json",

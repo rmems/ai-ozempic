@@ -152,8 +152,12 @@ writes finish in a trusted directory.
 A previous index must be readable if its summary is still present. A matching
 receipt can identify the summary when the index is missing or malformed.
 If access is denied, restore access or use a fresh output directory.
-On Unix, if a retry finds the prior index but neither summary nor receipt,
-it creates owner-only replacements because the old permissions are unknown.
+
+On Unix, use a private directory and `umask 077` for private runs and retries.
+A stricter umask can narrow access on replacement. If an index or either
+output remains, a missing summary or receipt defaults to owner-only access.
+Linux refuses to replace a summary or receipt with a POSIX access ACL.
+Use a fresh directory instead.
 
 Model fidelity evaluation stays with Magere Brug.
 

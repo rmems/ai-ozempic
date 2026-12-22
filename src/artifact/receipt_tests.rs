@@ -275,6 +275,9 @@ fn portable_artifact_receipt_rerun_keeps_private_files_private() {
         }
     };
     check_modes();
+    fs::remove_file(&paths[1]).unwrap();
+    smoke().unwrap();
+    check_modes();
     let warnings = dir.path().join("smoke.warnings.json");
     fs::remove_file(&warnings).unwrap();
     fs::create_dir(&warnings).unwrap();
@@ -297,9 +300,16 @@ fn portable_artifact_receipt_guard_uses_only_published_receipts() {
     assert!(error.to_string().contains("not a regular file"), "{error}");
     fs::remove_dir(&path).unwrap();
 
-    let staged = tempfile::NamedTempFile::new_in(&dir).unwrap();
-    fs::write(staged.path(), b"{").unwrap();
-    receipt::guard_shared_metadata(false, &path).expect("ignore unpublished partial file");
+    let error = receipt::publish_file(&path, None, |staged| {
+        use std::io::Write;
+        staged.write_all(b"{")?;
+        assert!(!path.exists());
+        receipt::guard_shared_metadata(false, &path)?;
+        Err(std::io::Error::other("interrupted write").into())
+    })
+    .unwrap_err();
+    assert!(error.to_string().contains("interrupted write"));
+    assert!(!path.exists());
 
     fs::write(&path, b"{").unwrap();
     assert!(receipt::guard_shared_metadata(false, &path).is_err());
