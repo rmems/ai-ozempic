@@ -313,7 +313,9 @@ fn read_receipt(receipt_path: &Path) -> Result<ArtifactReceipt> {
     let bytes = fs::read(receipt_path)?;
     let receipt: ArtifactReceipt = serde_json::from_slice(&bytes).map_err(|e| {
         invalid(format!(
-            "failed to parse receipt {}: {e}",
+            "failed to parse receipt {}: {e}. If you know this receipt is damaged, move it aside \
+             and rerun the original command. If the previous summary cannot be recognized, \
+             use a fresh output directory.",
             receipt_path.display()
         ))
     })?;
