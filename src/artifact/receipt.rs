@@ -68,26 +68,15 @@ fn check_previous(path: &Path, recognize: impl FnOnce(&Path) -> Result<()>) -> R
 pub(super) fn clear_previous_output(
     receipt_path: &Path,
     summary_path: &Path,
-    heading: &str,
+    recognize_summary: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<()> {
     let has_receipt = check_previous(receipt_path, |path| read_receipt(path).map(|_| ()))?;
-    let has_summary = check_previous(summary_path, |path| recognize_summary(path, heading))?;
+    let has_summary = check_previous(summary_path, recognize_summary)?;
     if has_receipt {
         fs::remove_file(receipt_path)?;
     }
     if has_summary {
         fs::remove_file(summary_path)?;
-    }
-    Ok(())
-}
-
-fn recognize_summary(path: &Path, heading: &str) -> Result<()> {
-    let summary = fs::read_to_string(path)?;
-    if summary.lines().next() != Some(heading) {
-        return Err(invalid(format!(
-            "existing file is not a generated summary: {}",
-            path.display()
-        )));
     }
     Ok(())
 }

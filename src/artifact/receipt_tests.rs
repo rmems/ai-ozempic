@@ -147,43 +147,65 @@ fn portable_artifact_receipt_rejects_invalid_entries() {
 fn portable_artifact_receipt_metadata_failure_leaves_no_pass_summary() {
     let dir = temp_dir("receipt_meta_failure");
     let manifest = write_manifest(&dir);
-    fs::write(
-        dir.join("conversion.summary.md"),
-        b"# Grok-1 conversion summary\n\n- status: PASS\n",
-    )
-    .unwrap();
-    fs::write(
-        dir.join("smoke.summary.md"),
-        b"# Grok-1 smoke summary\n\n- status: PASS\n",
-    )
-    .unwrap();
+    let conversion = |dry_run| {
+        convert_grok1_with_receipt(ConvertOptions {
+            checkpoint: None,
+            manifest: &manifest,
+            output_root: &dir,
+            format: GROK1_ARTIFACT_FORMAT,
+            protect_routers: true,
+            protect_norms: true,
+            dry_run,
+        })
+    };
+    let smoke = |dry_run| {
+        smoke_grok1_with_receipt(SmokeOptions {
+            checkpoint: None,
+            manifest: &manifest,
+            block: 0,
+            include_embedding: false,
+            include_final_norm: false,
+            output_root: &dir,
+            dry_run,
+        })
+    };
+
+    conversion(true).unwrap();
+    smoke(true).unwrap();
     fs::create_dir(dir.join("artifact.saaq-g1-v0.meta")).unwrap();
+    for (result, summary, receipt) in [
+        (
+            conversion(false),
+            "conversion.summary.md",
+            "artifact.receipt.json",
+        ),
+        (smoke(false), "smoke.summary.md", "smoke.receipt.json"),
+    ] {
+        let error = result
+            .expect_err("metadata path is a directory")
+            .to_string();
+        assert!(
+            error.contains("could not write metadata")
+                && error.contains("artifact.saaq-g1-v0.meta"),
+            "{error}"
+        );
+        assert!(!dir.join(summary).exists());
+        assert!(!dir.join(receipt).exists());
+    }
 
-    let conversion = convert_grok1_with_receipt(ConvertOptions {
-        checkpoint: None,
-        manifest: &manifest,
-        output_root: &dir,
-        format: GROK1_ARTIFACT_FORMAT,
-        protect_routers: true,
-        protect_norms: true,
-        dry_run: false,
-    });
-    assert!(conversion.is_err());
-    assert!(!dir.join("conversion.summary.md").exists());
-    assert!(!dir.join("artifact.receipt.json").exists());
-
-    let smoke = smoke_grok1_with_receipt(SmokeOptions {
-        checkpoint: None,
-        manifest: &manifest,
-        block: 0,
-        include_embedding: false,
-        include_final_norm: false,
-        output_root: &dir,
-        dry_run: false,
-    });
-    assert!(smoke.is_err());
-    assert!(!dir.join("smoke.summary.md").exists());
-    assert!(!dir.join("smoke.receipt.json").exists());
+    smoke(true).unwrap();
+    let summary = dir.join("smoke.summary.md");
+    let manual = b"# Grok-1 smoke summary\n\nManual notes.\n";
+    fs::write(&summary, manual).unwrap();
+    let error = smoke(false)
+        .expect_err("manual summary collision")
+        .to_string();
+    assert!(
+        error.contains("does not match the previous generated summary"),
+        "{error}"
+    );
+    assert_eq!(fs::read(summary).unwrap(), manual);
+    assert!(dir.join("smoke.receipt.json").exists());
 }
 
 #[test]

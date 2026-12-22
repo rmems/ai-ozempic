@@ -1295,11 +1295,9 @@ fn write_conversion_outputs(
     let index_path = "artifact.index.json";
     let warning_path = "warnings.json";
     let summary = "conversion.summary.md";
-    receipt::clear_previous_output(
-        &receipt_path,
-        &output_root.join(summary),
-        "# Grok-1 conversion summary",
-    )?;
+    receipt::clear_previous_output(&receipt_path, &output_root.join(summary), |path| {
+        recognize_previous_summary(path, &output_root.join(index_path), conversion_summary)
+    })?;
 
     fs::copy(manifest_path, output_root.join(manifest))?;
     write_json(output_root.join(index_path), index)?;
@@ -1329,11 +1327,9 @@ fn write_smoke_outputs(
     let index_path = "smoke.index.json";
     let warning_path = "smoke.warnings.json";
     let summary = "smoke.summary.md";
-    receipt::clear_previous_output(
-        &receipt_path,
-        &output_root.join(summary),
-        "# Grok-1 smoke summary",
-    )?;
+    receipt::clear_previous_output(&receipt_path, &output_root.join(summary), |path| {
+        recognize_previous_summary(path, &output_root.join(index_path), smoke_summary)
+    })?;
 
     write_json(output_root.join(index_path), index)?;
     write_json(
@@ -1350,6 +1346,26 @@ fn write_smoke_outputs(
     )
 }
 
+fn recognize_previous_summary(
+    path: &Path,
+    index_path: &Path,
+    render: fn(&ArtifactIndex) -> String,
+) -> Result<()> {
+    let index: ArtifactIndex = serde_json::from_slice(&fs::read(index_path)?).map_err(|error| {
+        GrokOzempicError::ArtifactValidation(format!(
+            "could not read previous index {}: {error}",
+            index_path.display()
+        ))
+    })?;
+    if fs::read(path)? != render(&index).as_bytes() {
+        return Err(GrokOzempicError::ArtifactValidation(format!(
+            "existing file does not match the previous generated summary: {}",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
 fn finish_metadata_outputs(
     output_root: &Path,
     index: &ArtifactIndex,
@@ -1359,7 +1375,13 @@ fn finish_metadata_outputs(
 ) -> Result<()> {
     if !index.dry_run {
         let meta = "artifact.saaq-g1-v0.meta";
-        fs::write(output_root.join(meta), artifact_meta(index))?;
+        let meta_path = output_root.join(meta);
+        fs::write(&meta_path, artifact_meta(index)).map_err(|error| {
+            GrokOzempicError::ArtifactValidation(format!(
+                "could not write metadata {}: {error}",
+                meta_path.display()
+            ))
+        })?;
         emitted.push(meta);
     }
     fs::write(output_root.join(summary_path), summary)?;
