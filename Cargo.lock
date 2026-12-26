@@ -333,11 +333,15 @@ dependencies = [
  "half",
  "memmap2",
  "myelin-accelerator",
+ "rustix",
  "safetensors",
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
  "thiserror",
+ "winapi-util",
+ "windows-sys",
 ]
 
 [[package]]
@@ -587,9 +591,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.149"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "83fc039473c5595ace860d8c4fafa220ff474b3fc6bfdb4293327f1a37e94d86"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
@@ -746,6 +750,15 @@ dependencies = [
  "num-integer",
  "num-traits",
  "rustc_version",
+]
+
+[[package]]
+name = "winapi-util"
+version = "0.1.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
+dependencies = [
+ "windows-sys",
 ]
 
 [[package]]

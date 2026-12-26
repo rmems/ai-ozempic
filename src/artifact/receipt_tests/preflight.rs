@@ -1,0 +1,277 @@
+use super::*;
+
+#[test]
+fn portable_artifact_receipt_guards_shared_metadata_in_both_directions() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = write_manifest(dir.path());
+    let smoke = |dry_run| SmokeOptions {
+        checkpoint: None,
+        manifest: &manifest,
+        output_root: dir.path(),
+        block: 0,
+        include_embedding: false,
+        include_final_norm: false,
+        dry_run,
+    };
+    let convert = |dry_run| ConvertOptions {
+        checkpoint: None,
+        manifest: &manifest,
+        output_root: dir.path(),
+        format: GROK1_ARTIFACT_FORMAT,
+        protect_routers: true,
+        protect_norms: true,
+        dry_run,
+    };
+
+    let smoke_receipt = dir.path().join("smoke.receipt.json");
+    let conversion_receipt = dir.path().join("artifact.receipt.json");
+    let smoke_summary = dir.path().join("smoke.summary.md");
+    let conversion_summary = dir.path().join("conversion.summary.md");
+
+    convert_grok1_with_receipt(convert(true)).unwrap();
+    smoke_grok1_with_receipt(smoke(false)).unwrap();
+    let saved = fs::read(&conversion_summary).unwrap();
+    for run in [convert_grok1, convert_grok1_with_receipt] {
+        assert_shared_metadata_rejected(
+            run(convert(false)),
+            "conversion would overwrite smoke metadata",
+        );
+        assert_eq!(fs::read(&conversion_summary).unwrap(), saved);
+        verify_shared_receipts(&smoke_receipt, &conversion_receipt);
+    }
+    smoke_grok1_with_receipt(smoke(true)).unwrap();
+
+    convert_grok1_with_receipt(convert(false)).unwrap();
+    let saved = fs::read(&smoke_summary).unwrap();
+    for run in [smoke_grok1, smoke_grok1_with_receipt] {
+        assert_shared_metadata_rejected(
+            run(smoke(false)),
+            "smoke would overwrite conversion metadata",
+        );
+        assert_eq!(fs::read(&smoke_summary).unwrap(), saved);
+        verify_shared_receipts(&smoke_receipt, &conversion_receipt);
+    }
+}
+
+fn assert_shared_metadata_rejected(result: Result<ArtifactIndex>, context: &str) {
+    let error = result.expect_err(context).to_string();
+    assert!(
+        error.contains("writing shared metadata would invalidate"),
+        "{error}"
+    );
+}
+
+fn verify_shared_receipts(smoke: &Path, conversion: &Path) {
+    verify_artifact_receipt(smoke).expect("preserve smoke receipt");
+    verify_artifact_receipt(conversion).expect("preserve conversion receipt");
+}
+
+#[test]
+fn portable_artifact_receipt_preserves_foreign_receipt_and_hard_link_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let manifest = write_manifest(root);
+    let smoke = || SmokeOptions {
+        checkpoint: None,
+        manifest: &manifest,
+        output_root: root,
+        block: 0,
+        include_embedding: false,
+        include_final_norm: false,
+        dry_run: true,
+    };
+    let convert = || ConvertOptions {
+        checkpoint: None,
+        manifest: &manifest,
+        output_root: root,
+        format: GROK1_ARTIFACT_FORMAT,
+        protect_routers: true,
+        protect_norms: true,
+        dry_run: true,
+    };
+    convert_grok1_with_receipt(convert()).unwrap();
+    let receipt = root.join("artifact.receipt.json");
+    let original = fs::read(&receipt).unwrap();
+    let foreign = root.join("smoke.receipt.json");
+    fs::copy(&receipt, &foreign).unwrap();
+    let error = smoke_grok1(smoke()).expect_err("reject receipt from another emitter");
+    assert!(
+        error
+            .to_string()
+            .contains("expected files for this command")
+    );
+    assert_eq!(fs::read(&foreign).unwrap(), original);
+
+    let warnings = root.join("warnings.json");
+    let target = root.join("untouched.json");
+    fs::remove_file(&warnings).unwrap();
+    fs::write(&target, b"untouched").unwrap();
+    fs::hard_link(&target, &warnings).unwrap();
+    let error = convert_grok1_with_receipt(convert()).expect_err("reject hard-linked metadata");
+    assert!(error.to_string().contains("multiple hard links"));
+    assert_eq!(fs::read(&target).unwrap(), b"untouched");
+    assert_eq!(fs::read(&receipt).unwrap(), original);
+}
+
+#[cfg(windows)]
+#[test]
+fn portable_artifact_receipt_preserves_prior_receipt_when_summary_is_readonly() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = write_manifest(dir.path());
+    let smoke = || {
+        smoke_grok1_with_receipt(SmokeOptions {
+            checkpoint: None,
+            manifest: &manifest,
+            output_root: dir.path(),
+            block: 0,
+            include_embedding: false,
+            include_final_norm: false,
+            dry_run: true,
+        })
+    };
+    smoke().unwrap();
+    let receipt = dir.path().join("smoke.receipt.json");
+    let summary = dir.path().join("smoke.summary.md");
+    let original = fs::metadata(&summary).unwrap().permissions();
+    let mut readonly = original.clone();
+    readonly.set_readonly(true);
+    fs::set_permissions(&summary, readonly).unwrap();
+    let result = smoke();
+    fs::set_permissions(&summary, original).unwrap();
+    let error = result.expect_err("refuse a read-only summary");
+    assert!(error.to_string().contains("is read-only"));
+    verify_artifact_receipt(&receipt).unwrap();
+}
+
+#[test]
+fn portable_artifact_receipt_preserves_outputs_when_index_is_readonly() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = write_manifest(dir.path());
+    let options = || SmokeOptions {
+        checkpoint: None,
+        manifest: &manifest,
+        output_root: dir.path(),
+        block: 0,
+        include_embedding: false,
+        include_final_norm: false,
+        dry_run: true,
+    };
+    smoke_grok1_with_receipt(options()).unwrap();
+    let receipt = dir.path().join("smoke.receipt.json");
+    let index = dir.path().join("smoke.index.json");
+    let summary = dir.path().join("smoke.summary.md");
+    let saved = fs::read(&summary).unwrap();
+    let original = fs::metadata(&index).unwrap().permissions();
+    let mut readonly = original.clone();
+    readonly.set_readonly(true);
+    fs::set_permissions(&index, readonly).unwrap();
+    let results = [smoke_grok1_with_receipt(options()), smoke_grok1(options())];
+    fs::set_permissions(&index, original).unwrap();
+
+    for result in results {
+        let error = result.expect_err("refuse a read-only metadata index");
+        assert!(error.to_string().contains("is read-only"));
+    }
+    assert_eq!(fs::read(&summary).unwrap(), saved);
+    verify_artifact_receipt(&receipt).unwrap();
+}
+
+#[test]
+fn portable_artifact_receipt_rejects_wrong_recorded_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let payload = root.join("payload.json");
+    let path = root.join("smoke.receipt.json");
+    fs::write(&payload, b"{}").unwrap();
+    let mut receipt = receipt::build(root, true, &["payload.json"]).unwrap();
+    receipt.files[0].byte_count += 1;
+    write_json(path.clone(), &receipt).unwrap();
+    let error = verify_artifact_receipt(&path).expect_err("reject a wrong recorded size");
+    assert!(
+        error
+            .to_string()
+            .contains("receipt mismatch for payload.json")
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn portable_artifact_receipt_preserves_outputs_when_windows_sharing_blocks_rerun() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = write_manifest(dir.path());
+    let smoke = || {
+        smoke_grok1_with_receipt(SmokeOptions {
+            checkpoint: None,
+            manifest: &manifest,
+            output_root: dir.path(),
+            block: 0,
+            include_embedding: false,
+            include_final_norm: false,
+            dry_run: true,
+        })
+    };
+    smoke().unwrap();
+    let summary = dir.path().join("smoke.summary.md");
+    let saved = fs::read(&summary).unwrap();
+    for (name, share, expected) in [
+        (
+            "smoke.summary.md",
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            "cannot replace output",
+        ),
+        (
+            "smoke.index.json",
+            FILE_SHARE_READ | FILE_SHARE_DELETE,
+            "cannot open receipt output for writing",
+        ),
+    ] {
+        let handle = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(share)
+            .open(dir.path().join(name))
+            .unwrap();
+        let error = smoke().expect_err("refuse an output with conflicting Windows sharing");
+        assert!(error.to_string().contains(expected), "{error}");
+        drop(handle);
+        assert_eq!(fs::read(&summary).unwrap(), saved);
+        verify_artifact_receipt(&dir.path().join("smoke.receipt.json")).unwrap();
+    }
+}
+
+#[test]
+fn portable_artifact_receipt_preserves_manifest_that_aliases_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = write_manifest(dir.path());
+    let convert = |manifest| ConvertOptions {
+        checkpoint: None,
+        manifest,
+        output_root: dir.path(),
+        format: GROK1_ARTIFACT_FORMAT,
+        protect_routers: true,
+        protect_norms: true,
+        dry_run: true,
+    };
+    convert_grok1_with_receipt(convert(&manifest)).unwrap();
+    let copy = dir.path().join("manifest.used.json");
+    let receipt = dir.path().join("artifact.receipt.json");
+    let original_copy = fs::read(&copy).unwrap();
+    let original_receipt = fs::read(&receipt).unwrap();
+
+    for run in [convert_grok1, convert_grok1_with_receipt] {
+        let error = run(convert(&copy)).expect_err("reject copying a manifest over itself");
+        assert!(
+            error
+                .to_string()
+                .contains("input manifest aliases the manifest copy"),
+            "{error}"
+        );
+        assert_eq!(fs::read(&copy).unwrap(), original_copy);
+        assert_eq!(fs::read(&receipt).unwrap(), original_receipt);
+        verify_artifact_receipt(&receipt).unwrap();
+    }
+}

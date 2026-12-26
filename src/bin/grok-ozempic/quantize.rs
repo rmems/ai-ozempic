@@ -267,14 +267,12 @@ fn same_inode_if_both_exist(a: &Path, b: &Path) -> bool {
 
 #[cfg(windows)]
 fn same_inode_if_both_exist(a: &Path, b: &Path) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    match (std::fs::metadata(a), std::fs::metadata(b)) {
-        (Ok(ma), Ok(mb)) => {
-            ma.volume_serial_number() == mb.volume_serial_number()
-                && ma.file_index() == mb.file_index()
-        }
-        _ => false,
+    fn identity(path: &Path) -> std::io::Result<(u64, u64)> {
+        let handle = winapi_util::Handle::from_path_any(path)?;
+        let info = winapi_util::file::information(&handle)?;
+        Ok((info.volume_serial_number(), info.file_index()))
     }
+    matches!((identity(a), identity(b)), (Ok(a), Ok(b)) if a == b)
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -363,7 +361,7 @@ mod tests {
         assert!(same_file_identity(&a, &a));
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn hard_link_alias_detected() {
         let dir = tempfile_dir();

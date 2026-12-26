@@ -1,3 +1,9 @@
+mod receipt;
+
+pub use receipt::{
+    ArtifactReceipt, ArtifactReceiptFile, ModelPayloadStatus, verify_artifact_receipt,
+};
+
 use crate::core::dry_run::OperationKind;
 use crate::core::manifest::{DissectManifest, parse_manifest_bytes};
 use crate::core::stream::{GROK1_BLOCK_COUNT, GROK1_EXPERT_COUNT};
@@ -149,8 +155,21 @@ pub fn validate_ingest_path(
 }
 
 pub fn convert_grok1(options: ConvertOptions<'_>) -> Result<ArtifactIndex> {
-    let manifest = validate_ingest_path(options.manifest, options.checkpoint)?;
-    validate_grok1_manifest_identity(&manifest)?;
+    convert_grok1_inner(options, false)
+}
+
+/// Run the metadata emitter and write a byte receipt for this run's outputs.
+pub fn convert_grok1_with_receipt(options: ConvertOptions<'_>) -> Result<ArtifactIndex> {
+    convert_grok1_inner(options, true)
+}
+
+fn convert_grok1_inner(options: ConvertOptions<'_>, emit_receipt: bool) -> Result<ArtifactIndex> {
+    validate_ingest_path(options.manifest, options.checkpoint)?;
+    reject_manifest_alias(
+        options.manifest,
+        &options.output_root.join("artifact.receipt.json"),
+        "receipt output",
+    )?;
     if options.format != GROK1_ARTIFACT_FORMAT {
         return Err(GrokOzempicError::ArtifactValidation(format!(
             "unsupported Grok-1 artifact format: got {}, expected {}",
@@ -166,14 +185,27 @@ pub fn convert_grok1(options: ConvertOptions<'_>) -> Result<ArtifactIndex> {
         options.manifest,
         &index,
         &warnings,
-        options.dry_run,
+        emit_receipt,
     )?;
     Ok(index)
 }
 
 pub fn smoke_grok1(options: SmokeOptions<'_>) -> Result<ArtifactIndex> {
-    let manifest = validate_ingest_path(options.manifest, options.checkpoint)?;
-    validate_grok1_manifest_identity(&manifest)?;
+    smoke_grok1_inner(options, false)
+}
+
+/// Run the metadata emitter and write a byte receipt for this run's outputs.
+pub fn smoke_grok1_with_receipt(options: SmokeOptions<'_>) -> Result<ArtifactIndex> {
+    smoke_grok1_inner(options, true)
+}
+
+fn smoke_grok1_inner(options: SmokeOptions<'_>, emit_receipt: bool) -> Result<ArtifactIndex> {
+    validate_ingest_path(options.manifest, options.checkpoint)?;
+    reject_manifest_alias(
+        options.manifest,
+        &options.output_root.join("smoke.receipt.json"),
+        "receipt output",
+    )?;
     if options.block >= GROK1_BLOCK_COUNT as usize {
         return Err(GrokOzempicError::ArtifactValidation(format!(
             "smoke block {} is outside Grok-1 range 0..{}",
@@ -198,7 +230,7 @@ pub fn smoke_grok1(options: SmokeOptions<'_>) -> Result<ArtifactIndex> {
         options.output_root,
         &index,
         &planned_warnings(),
-        options.dry_run,
+        emit_receipt,
     )?;
     Ok(index)
 }
@@ -259,6 +291,20 @@ pub fn validate_grok1_artifact(
         return Err(GrokOzempicError::ArtifactValidation(message));
     }
     Ok(report)
+}
+
+fn reject_manifest_alias(manifest: &Path, output: &Path, description: &str) -> Result<()> {
+    match output.canonicalize() {
+        Ok(path) if path == manifest.canonicalize()? => {
+            Err(GrokOzempicError::ArtifactValidation(format!(
+                "input manifest aliases the {description}: {}",
+                output.display()
+            )))
+        }
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn validate_grok1_manifest_identity(manifest: &DissectManifest) -> Result<()> {
@@ -327,7 +373,12 @@ fn load_checksums_file(path: &Path) -> Result<BTreeMap<String, String>> {
 }
 
 fn sha256_file(path: &Path) -> Result<String> {
+    Ok(file_digest(path)?.1)
+}
+
+fn file_digest(path: &Path) -> Result<(u64, String)> {
     let mut file = fs::File::open(path)?;
+    let mut byte_count = 0;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 8192];
     loop {
@@ -335,9 +386,10 @@ fn sha256_file(path: &Path) -> Result<String> {
         if read == 0 {
             break;
         }
+        byte_count += read as u64;
         hasher.update(&buf[..read]);
     }
-    Ok(hex_lower(&hasher.finalize()))
+    Ok((byte_count, hex_lower(&hasher.finalize())))
 }
 
 /// Lowercase hex for a digest.
@@ -1253,54 +1305,219 @@ fn planned_warnings() -> Vec<WarningRecord> {
     ]
 }
 
+const ARTIFACT_META_FILE: &str = "artifact.saaq-g1-v0.meta";
+
+fn preflight_receipted_writes(
+    output_root: &Path,
+    receipt_path: &Path,
+    emit_receipt: bool,
+    dry_run: bool,
+    files: &[&str],
+) -> Result<()> {
+    if !emit_receipt && !receipt_path.try_exists()? {
+        return Ok(());
+    }
+    let shared_metadata = (!dry_run).then_some(ARTIFACT_META_FILE);
+    for name in files.iter().copied().chain(shared_metadata) {
+        preflight_existing_destination(&output_root.join(name))?;
+    }
+    Ok(())
+}
+
+fn preflight_existing_destination(path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => receipt::check_write_destination(path, &metadata),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
 fn write_conversion_outputs(
     output_root: &Path,
     manifest_path: &Path,
     index: &ArtifactIndex,
     warnings: &[WarningRecord],
-    dry_run: bool,
+    emit_receipt: bool,
 ) -> Result<()> {
     fs::create_dir_all(output_root)?;
-    fs::copy(manifest_path, output_root.join("manifest.used.json"))?;
-    write_json(output_root.join("artifact.index.json"), index)?;
+    receipt::guard_shared_metadata(index.dry_run, &output_root.join("smoke.receipt.json"))?;
+    let receipt_path = output_root.join("artifact.receipt.json");
+    let manifest = "manifest.used.json";
+    let manifest_copy = output_root.join(manifest);
+    reject_manifest_alias(manifest_path, &manifest_copy, "manifest copy")?;
+    let index_path = "artifact.index.json";
+    let warning_path = "warnings.json";
+    let emitted = [manifest, index_path, PLAN_FINGERPRINTS_FILE, warning_path];
+    preflight_receipted_writes(
+        output_root,
+        &receipt_path,
+        emit_receipt,
+        index.dry_run,
+        &emitted,
+    )?;
+    let summary = "conversion.summary.md";
+    let summary_text = conversion_summary(index);
+    let index_file = output_root.join(index_path);
+    let permissions = receipt::clear_previous_output(
+        &receipt_path,
+        &output_root.join(summary),
+        &index_file,
+        &emitted,
+        |path| {
+            recognize_previous_summary(
+                path,
+                &index_file,
+                &receipt_path,
+                &summary_text,
+                conversion_summary,
+            )
+        },
+    )?;
+
+    fs::copy(manifest_path, manifest_copy)?;
+    write_json(index_file, index)?;
     write_json(
         output_root.join(PLAN_FINGERPRINTS_FILE),
         &plan_fingerprint_map(index),
     )?;
-    write_json(output_root.join("warnings.json"), warnings)?;
-    if !dry_run {
-        fs::write(
-            output_root.join("artifact.saaq-g1-v0.meta"),
-            artifact_meta(index),
-        )?;
-    }
-    fs::write(
-        output_root.join("conversion.summary.md"),
-        conversion_summary(index),
-    )?;
-    Ok(())
+    write_json(output_root.join(warning_path), warnings)?;
+    finish_metadata_outputs(
+        output_root,
+        index,
+        emit_receipt.then_some(receipt_path),
+        (summary, summary_text),
+        permissions,
+        emitted.to_vec(),
+    )
 }
 
 fn write_smoke_outputs(
     output_root: &Path,
     index: &ArtifactIndex,
     warnings: &[WarningRecord],
-    dry_run: bool,
+    emit_receipt: bool,
 ) -> Result<()> {
     fs::create_dir_all(output_root)?;
-    write_json(output_root.join("smoke.index.json"), index)?;
+    receipt::guard_shared_metadata(index.dry_run, &output_root.join("artifact.receipt.json"))?;
+    let receipt_path = output_root.join("smoke.receipt.json");
+    let index_path = "smoke.index.json";
+    let warning_path = "smoke.warnings.json";
+    let emitted = [index_path, SMOKE_PLAN_FINGERPRINTS_FILE, warning_path];
+    preflight_receipted_writes(
+        output_root,
+        &receipt_path,
+        emit_receipt,
+        index.dry_run,
+        &emitted,
+    )?;
+    let summary = "smoke.summary.md";
+    let summary_text = smoke_summary(index);
+    let index_file = output_root.join(index_path);
+    let permissions = receipt::clear_previous_output(
+        &receipt_path,
+        &output_root.join(summary),
+        &index_file,
+        &emitted,
+        |path| {
+            recognize_previous_summary(
+                path,
+                &index_file,
+                &receipt_path,
+                &summary_text,
+                smoke_summary,
+            )
+        },
+    )?;
+
+    write_json(index_file, index)?;
     write_json(
         output_root.join(SMOKE_PLAN_FINGERPRINTS_FILE),
         &plan_fingerprint_map(index),
     )?;
-    write_json(output_root.join("smoke.warnings.json"), warnings)?;
-    if !dry_run {
-        fs::write(
-            output_root.join("artifact.saaq-g1-v0.meta"),
-            artifact_meta(index),
-        )?;
+    write_json(output_root.join(warning_path), warnings)?;
+    finish_metadata_outputs(
+        output_root,
+        index,
+        emit_receipt.then_some(receipt_path),
+        (summary, summary_text),
+        permissions,
+        emitted.to_vec(),
+    )
+}
+
+fn recognize_previous_summary(
+    path: &Path,
+    index_path: &Path,
+    receipt_path: &Path,
+    incoming_summary: &str,
+    render: fn(&ArtifactIndex) -> String,
+) -> Result<()> {
+    let existing = fs::read(path)?;
+    let matches_summary = match read_previous_index(index_path)? {
+        Some(index) => existing == render(&index).as_bytes(),
+        None => existing == incoming_summary.as_bytes(),
+    };
+    if !matches_summary && !receipt::records_file(receipt_path, path)? {
+        return Err(GrokOzempicError::ArtifactValidation(format!(
+            "existing file does not match the previous generated summary: {}; restore {} or use another output directory",
+            path.display(),
+            index_path.display()
+        )));
     }
-    fs::write(output_root.join("smoke.summary.md"), smoke_summary(index))?;
+    Ok(())
+}
+
+fn read_previous_index(path: &Path) -> Result<Option<ArtifactIndex>> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_file() => {
+            Ok(serde_json::from_slice(&fs::read(path)?).ok())
+        }
+        Ok(_) => Err(GrokOzempicError::ArtifactValidation(format!(
+            "previous index is not a regular file: {}",
+            path.display()
+        ))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn finish_metadata_outputs(
+    output_root: &Path,
+    index: &ArtifactIndex,
+    receipt_path: Option<PathBuf>,
+    (summary_path, summary): (&'static str, String),
+    permissions: receipt::OutputPermissions,
+    mut emitted: Vec<&str>,
+) -> Result<()> {
+    if !index.dry_run {
+        let meta = ARTIFACT_META_FILE;
+        let meta_path = output_root.join(meta);
+        fs::write(&meta_path, artifact_meta(index)).map_err(|error| {
+            GrokOzempicError::ArtifactValidation(format!(
+                "could not write metadata {}: {error}",
+                meta_path.display()
+            ))
+        })?;
+        emitted.push(meta);
+    }
+    receipt::publish_summary(
+        &output_root.join(summary_path),
+        &summary,
+        permissions.summary,
+    )?;
+    emitted.push(summary_path);
+    if let Some(path) = receipt_path {
+        let result = receipt::build(output_root, index.dry_run, &emitted)
+            .and_then(|receipt| receipt::publish(&path, &receipt, permissions.receipt));
+        if let Err(error) = result {
+            fs::remove_file(output_root.join(summary_path)).map_err(|cleanup| {
+                GrokOzempicError::ArtifactValidation(format!(
+                    "{error}; failed to remove incomplete run summary: {cleanup}"
+                ))
+            })?;
+            return Err(error);
+        }
+    }
     Ok(())
 }
 
@@ -1451,23 +1668,23 @@ fn validation_summary(report: &ValidationReport) -> String {
 }
 
 #[cfg(test)]
+mod receipt_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::core::manifest::GROK1_BASELINE_JSON;
     use serde_json::json;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
-    fn temp_dir(name: &str) -> PathBuf {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!("grok_ozempic_{name}_{stamp}"));
-        fs::create_dir_all(&path).expect("temp dir");
-        path
+    pub(super) fn temp_dir(name: &str) -> PathBuf {
+        tempfile::Builder::new()
+            .prefix(name)
+            .tempdir()
+            .expect("temporary artifact test directory")
+            .keep()
     }
 
-    fn write_manifest(dir: &Path) -> PathBuf {
+    pub(super) fn write_manifest(dir: &Path) -> PathBuf {
         let path = dir.join("manifest.json");
         fs::write(&path, GROK1_BASELINE_JSON).expect("manifest write");
         path

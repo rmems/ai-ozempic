@@ -119,9 +119,51 @@ Key CLI entry points are available behind the `cli` feature:
 ```bash
 cargo run --features cli -- validate-ingest --manifest dissect/grok-1/baseline.json
 cargo run --features cli -- smoke-grok1 --manifest dissect/grok-1/baseline.json --output-root /tmp/grok1-smoke --dry-run
-cargo run --features cli -- convert-grok1 --manifest dissect/grok-1/baseline.json --output-root /tmp/grok1-artifact --dry-run
+cargo run --features cli -- convert-grok1 --manifest dissect/grok-1/baseline.json --output-root /tmp/grok1-artifact --dry-run --emit-receipt
 cargo run --features cli -- validate-grok1-artifact --manifest dissect/grok-1/baseline.json --artifact-index /tmp/grok1-artifact/artifact.index.json --plan-fingerprints /tmp/grok1-artifact/plan_fingerprints.json --output-root /tmp/grok1-validation
 ```
+
+Add `--emit-receipt` to either metadata command to write `artifact.receipt.json`
+or `smoke.receipt.json`. Keep the receipt with the emitted files when moving
+the output directory. Verify it from the new location with:
+
+```bash
+cargo run --features cli -- verify-artifact-receipt --receipt /tmp/grok1-artifact/artifact.receipt.json
+```
+
+A run with `--emit-receipt` is complete only when its receipt exists and
+passes verification. An interruption can leave a `PASS` summary before the
+command publishes the receipt. If the receipt is missing, rerun the command
+with `--emit-receipt` and verify it.
+
+The receipt records actual file sizes and SHA-256 digests separately from plan
+fingerprints. Both commands emit metadata only, so their receipts report
+`"model_payload": "absent"` even when `--dry-run` is omitted. Verification checks
+the listed bytes. A non-dry run needs a separate output directory while the
+other command's non-dry receipt exists, even if the new run omits
+`--emit-receipt`. A dry-run receipt does not trigger that guard.
+
+Rerunning a command replaces its prior receipt or removes it if the flag is
+omitted. If any run emits a receipt, run every writer sharing its output
+directory sequentially, including repeated invocations of the same command.
+Give overlapping writers separate directories. Verify receipts after all
+writes finish in a trusted directory.
+
+A previous index must be readable if its summary is still present. A matching
+receipt can identify the summary when the index is missing or malformed.
+If access is denied, restore access or use a fresh output directory.
+
+On Unix, use a private directory and `umask 077` for private runs and retries.
+A rerun stops if replacement would change the owner or group.
+A stricter umask can narrow access on replacement. If an index or either
+output remains, a missing summary or receipt defaults to owner-only access.
+On Linux, use an output directory without a default POSIX ACL. Both commands
+check this before writing and refuse to replace summaries or receipts that
+have an access ACL. On Windows, a rerun stops before replacement if a
+new file would have a different owner, group, or discretionary ACL.
+
+Model fidelity evaluation stays with Magere Brug.
+
 
 ### Export Grok-1 embedding for GOZ1 (pickle → `.npy`)
 

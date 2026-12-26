@@ -211,89 +211,6 @@ impl TelemetrySnapshot {
     }
 }
 
-#[cfg(test)]
-mod quantize_goz1_config_tests {
-    use super::*;
-
-    #[test]
-    fn quantize_goz1_config_maps_cli_fields() {
-        let cfg = quantize_goz1_config(
-            "/tmp/in",
-            "/tmp/out.goz1",
-            QuantizationInputFormat::NpyDir,
-            Some(PathBuf::from("dissect/grok-1/baseline.json")),
-            Some(0.1),
-            true,
-        );
-        assert_eq!(cfg.input_dir, "/tmp/in");
-        assert_eq!(cfg.output_path, "/tmp/out.goz1");
-        assert_eq!(cfg.input_format, QuantizationInputFormat::NpyDir);
-        assert_eq!(
-            cfg.manifest_path,
-            Some(PathBuf::from("dissect/grok-1/baseline.json"))
-        );
-        assert!((cfg.gif_threshold - 0.1).abs() < f32::EPSILON);
-        assert!(cfg.use_embedded_baseline);
-    }
-
-    #[test]
-    fn quantize_goz1_config_omitted_gif_keeps_default() {
-        let cfg = quantize_goz1_config(
-            "/tmp/in",
-            "/tmp/out.goz1",
-            QuantizationInputFormat::NpyDir,
-            None,
-            None,
-            false,
-        );
-        assert!((cfg.gif_threshold - 0.05).abs() < f32::EPSILON);
-        assert!(!cfg.use_embedded_baseline);
-        assert!(cfg.manifest_path.is_none());
-    }
-
-    #[test]
-    fn validate_gif_threshold_rejects_nan_and_negative() {
-        assert!(validate_gif_threshold(0.0).is_ok());
-        assert!(validate_gif_threshold(0.05).is_ok());
-        assert!(validate_gif_threshold(f32::NAN).is_err());
-        assert!(validate_gif_threshold(f32::INFINITY).is_err());
-        assert!(validate_gif_threshold(-0.1).is_err());
-    }
-
-    #[test]
-    fn tensor_precision_serde_wire_form_is_snake_case() {
-        assert_eq!(
-            serde_json::to_string(&TensorPrecision::TernarySnn).unwrap(),
-            "\"ternary_snn\""
-        );
-        assert_eq!(
-            serde_json::to_string(&TensorPrecision::Fp16).unwrap(),
-            "\"fp16\""
-        );
-        assert_eq!(
-            serde_json::to_string(&TensorPrecision::Preserve).unwrap(),
-            "\"preserve\""
-        );
-        for tier in [
-            TensorPrecision::TernarySnn,
-            TensorPrecision::Fp16,
-            TensorPrecision::Preserve,
-        ] {
-            let json = serde_json::to_string(&tier).unwrap();
-            assert_eq!(json, format!("\"{}\"", tier.as_str()));
-            assert_eq!(
-                serde_json::from_str::<TensorPrecision>(&json).unwrap(),
-                tier
-            );
-        }
-    }
-
-    #[test]
-    fn tensor_precision_type_default_is_preserve() {
-        assert_eq!(TensorPrecision::default(), TensorPrecision::Preserve);
-    }
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct HybridConfig {
     #[serde(default)]
@@ -526,3 +443,86 @@ pub const GROK1_BLOCK_SLOTS: [BlockSlot; 12] = [
         shape: ROUTER_SHAPE,
     },
 ];
+
+#[cfg(test)]
+mod quantize_goz1_config_tests {
+    use super::*;
+
+    #[test]
+    fn quantize_goz1_config_maps_cli_fields() {
+        let cfg = quantize_goz1_config(
+            "/tmp/in",
+            "/tmp/out.goz1",
+            QuantizationInputFormat::NpyDir,
+            Some(PathBuf::from("dissect/grok-1/baseline.json")),
+            Some(0.1),
+            true,
+        );
+        assert_eq!(cfg.input_dir, "/tmp/in");
+        assert_eq!(cfg.output_path, "/tmp/out.goz1");
+        assert_eq!(cfg.input_format, QuantizationInputFormat::NpyDir);
+        assert_eq!(
+            cfg.manifest_path,
+            Some(PathBuf::from("dissect/grok-1/baseline.json"))
+        );
+        assert!((cfg.gif_threshold - 0.1).abs() < f32::EPSILON);
+        assert!(cfg.use_embedded_baseline);
+    }
+
+    #[test]
+    fn quantize_goz1_config_omitted_gif_keeps_default() {
+        let cfg = quantize_goz1_config(
+            "/tmp/in",
+            "/tmp/out.goz1",
+            QuantizationInputFormat::NpyDir,
+            None,
+            None,
+            false,
+        );
+        assert!((cfg.gif_threshold - 0.05).abs() < f32::EPSILON);
+        assert!(!cfg.use_embedded_baseline);
+        assert!(cfg.manifest_path.is_none());
+    }
+
+    #[test]
+    fn validate_gif_threshold_rejects_nan_and_negative() {
+        assert!(validate_gif_threshold(0.0).is_ok());
+        assert!(validate_gif_threshold(0.05).is_ok());
+        assert!(validate_gif_threshold(f32::NAN).is_err());
+        assert!(validate_gif_threshold(f32::INFINITY).is_err());
+        assert!(validate_gif_threshold(-0.1).is_err());
+    }
+
+    #[test]
+    fn tensor_precision_serde_wire_form_is_snake_case() {
+        assert_eq!(
+            serde_json::to_string(&TensorPrecision::TernarySnn).unwrap(),
+            "\"ternary_snn\""
+        );
+        assert_eq!(
+            serde_json::to_string(&TensorPrecision::Fp16).unwrap(),
+            "\"fp16\""
+        );
+        assert_eq!(
+            serde_json::to_string(&TensorPrecision::Preserve).unwrap(),
+            "\"preserve\""
+        );
+        for tier in [
+            TensorPrecision::TernarySnn,
+            TensorPrecision::Fp16,
+            TensorPrecision::Preserve,
+        ] {
+            let json = serde_json::to_string(&tier).unwrap();
+            assert_eq!(json, format!("\"{}\"", tier.as_str()));
+            assert_eq!(
+                serde_json::from_str::<TensorPrecision>(&json).unwrap(),
+                tier
+            );
+        }
+    }
+
+    #[test]
+    fn tensor_precision_type_default_is_preserve() {
+        assert_eq!(TensorPrecision::default(), TensorPrecision::Preserve);
+    }
+}
