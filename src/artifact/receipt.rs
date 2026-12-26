@@ -102,38 +102,46 @@ fn access_descriptor(file: &fs::File) -> std::io::Result<Vec<u32>> {
     Ok(data)
 }
 
+#[cfg(unix)]
+fn check_replacement_access(path: &Path, metadata: &fs::Metadata) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    #[cfg(target_os = "linux")]
+    reject_acl(path, "system.posix_acl_access")?;
+    let probe = tempfile::NamedTempFile::new_in(path.parent().expect("output directory"))?;
+    let new = probe.as_file().metadata()?;
+    if (metadata.uid(), metadata.gid()) != (new.uid(), new.gid()) {
+        return Err(invalid(format!(
+            "replacement would change owner or group on {}",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn check_replacement_access(path: &Path, _metadata: &fs::Metadata) -> Result<()> {
+    let probe = tempfile::NamedTempFile::new_in(path.parent().expect("output directory"))?;
+    if access_descriptor(&fs::File::open(path)?)? != access_descriptor(probe.as_file())? {
+        return Err(invalid(format!(
+            "replacement would change Windows access permissions on {}",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn check_replacement_access(_path: &Path, _metadata: &fs::Metadata) -> Result<()> {
+    Ok(())
+}
+
 fn check_previous(
     path: &Path,
     recognize: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<Option<fs::Permissions>> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_file() => {
-            #[cfg(target_os = "linux")]
-            reject_acl(path, "system.posix_acl_access")?;
-            // Check what a new sibling inherits before unlinking either file.
-            #[cfg(any(unix, windows))]
-            let probe = tempfile::NamedTempFile::new_in(path.parent().expect("output directory"))?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::MetadataExt;
-                let new = probe.as_file().metadata()?;
-                if (metadata.uid(), metadata.gid()) != (new.uid(), new.gid()) {
-                    return Err(invalid(format!(
-                        "replacement would change owner or group on {}",
-                        path.display()
-                    )));
-                }
-            }
-            #[cfg(windows)]
-            {
-                if access_descriptor(&fs::File::open(path)?)? != access_descriptor(probe.as_file())?
-                {
-                    return Err(invalid(format!(
-                        "replacement would change Windows access permissions on {}",
-                        path.display()
-                    )));
-                }
-            }
+            check_replacement_access(path, &metadata)?;
             recognize(path)?;
             Ok(Some(metadata.permissions()))
         }
@@ -161,28 +169,35 @@ pub(super) fn clear_previous_output(
     )?;
     let receipt = check_previous(receipt_path, |path| read_receipt(path).map(|_| ()))?;
     let summary = check_previous(summary_path, recognize_summary)?;
+    let previous = OutputPermissions { summary, receipt };
+    let publication = recovery_permissions(&previous, index_path)?;
+    for (path, permissions) in [
+        (receipt_path, previous.receipt),
+        (summary_path, previous.summary),
+    ] {
+        if permissions.is_some() {
+            fs::remove_file(path)?;
+        }
+    }
+    Ok(publication)
+}
+
+fn recovery_permissions(
+    previous: &OutputPermissions,
+    index_path: &Path,
+) -> Result<OutputPermissions> {
+    let (summary, receipt) = (previous.summary.clone(), previous.receipt.clone());
+    #[cfg(unix)]
+    let (mut summary, mut receipt) = (summary, receipt);
     // A retry may find just one output after an interrupted publication.
     #[cfg(unix)]
-    let recovering = summary.is_some() || receipt.is_some() || index_path.try_exists()?;
+    if summary.is_some() || receipt.is_some() || index_path.try_exists()? {
+        use std::os::unix::fs::PermissionsExt;
+        summary.get_or_insert_with(|| fs::Permissions::from_mode(0o600));
+        receipt.get_or_insert_with(|| fs::Permissions::from_mode(0o600));
+    }
     #[cfg(not(unix))]
     let _ = index_path;
-    if receipt.is_some() {
-        fs::remove_file(receipt_path)?;
-    }
-    if summary.is_some() {
-        fs::remove_file(summary_path)?;
-    }
-    #[cfg(unix)]
-    let (summary, receipt) = if recovering {
-        use std::os::unix::fs::PermissionsExt;
-        let private = || fs::Permissions::from_mode(0o600);
-        (
-            summary.or_else(|| Some(private())),
-            receipt.or_else(|| Some(private())),
-        )
-    } else {
-        (summary, receipt)
-    };
     Ok(OutputPermissions { summary, receipt })
 }
 
