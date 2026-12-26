@@ -2,6 +2,8 @@ use super::tests::{temp_dir, write_manifest};
 use super::*;
 use serde_json::json;
 
+mod preflight;
+
 #[test]
 fn portable_artifact_receipt_survives_move_and_rejects_same_size_tampering() {
     let dir = temp_dir("portable_receipt");
@@ -41,6 +43,17 @@ fn portable_artifact_receipt_survives_move_and_rejects_same_size_tampering() {
             "conversion.summary.md"
         ]
     );
+    let mut wrong_size = receipt;
+    wrong_size.files[0].byte_count += 1;
+    write_json(path.clone(), &wrong_size).unwrap();
+    let error = verify_artifact_receipt(&path).expect_err("reject a wrong recorded size");
+    assert!(
+        error
+            .to_string()
+            .contains("receipt mismatch for manifest.used.json")
+    );
+    wrong_size.files[0].byte_count -= 1;
+    write_json(path.clone(), &wrong_size).unwrap();
     let summary = moved.join("conversion.summary.md");
     let mut bytes = fs::read(&summary).expect("read summary");
     bytes[0] ^= 1;
@@ -79,22 +92,6 @@ fn portable_artifact_receipt_smoke_labels_metadata_only_output() {
         .find(|file| file.path == "artifact.saaq-g1-v0.meta")
         .expect("receipt includes actual .meta output");
     assert!(meta.byte_count > 0);
-    let error = convert_grok1_with_receipt(ConvertOptions {
-        checkpoint: None,
-        manifest: &manifest,
-        output_root: &dir,
-        format: GROK1_ARTIFACT_FORMAT,
-        protect_routers: true,
-        protect_norms: true,
-        dry_run: false,
-    })
-    .expect_err("conversion would overwrite smoke metadata");
-    assert!(
-        error
-            .to_string()
-            .contains("writing shared metadata would invalidate")
-    );
-    verify_artifact_receipt(&path).expect("existing receipt survives rejected conversion");
     fs::remove_file(dir.join(&meta.path)).expect("remove metadata output");
     assert!(verify_artifact_receipt(&path).is_err());
     smoke_grok1(options()).expect("rerun with receipt disabled");
@@ -196,7 +193,7 @@ fn portable_artifact_receipt_rejects_invalid_entries() {
 }
 
 #[test]
-fn portable_artifact_receipt_metadata_failure_leaves_no_pass_summary() {
+fn portable_artifact_receipt_rejects_non_regular_metadata_before_cleanup() {
     let dir = temp_dir("receipt_meta_failure");
     let manifest = write_manifest(&dir);
     let conversion = |dry_run| {
@@ -237,12 +234,11 @@ fn portable_artifact_receipt_metadata_failure_leaves_no_pass_summary() {
             .expect_err("metadata path is a directory")
             .to_string();
         assert!(
-            error.contains("could not write metadata")
-                && error.contains("artifact.saaq-g1-v0.meta"),
+            error.contains("not a regular file") && error.contains("artifact.saaq-g1-v0.meta"),
             "{error}"
         );
-        assert!(!dir.join(summary).exists());
-        assert!(!dir.join(receipt).exists());
+        assert!(dir.join(summary).is_file());
+        verify_artifact_receipt(&dir.join(receipt)).unwrap();
     }
 }
 
@@ -297,17 +293,16 @@ fn portable_artifact_receipt_rerun_keeps_private_files_private() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let manifest = write_manifest(dir.path());
-    let smoke = || {
-        smoke_grok1_with_receipt(SmokeOptions {
-            checkpoint: None,
-            manifest: &manifest,
-            output_root: dir.path(),
-            block: 0,
-            include_embedding: false,
-            include_final_norm: false,
-            dry_run: true,
-        })
+    let options = || SmokeOptions {
+        checkpoint: None,
+        manifest: &manifest,
+        output_root: dir.path(),
+        block: 0,
+        include_embedding: false,
+        include_final_norm: false,
+        dry_run: true,
     };
+    let smoke = || smoke_grok1_with_receipt(options());
     smoke().unwrap();
     let paths = [
         dir.path().join("smoke.summary.md"),
@@ -333,7 +328,7 @@ fn portable_artifact_receipt_rerun_keeps_private_files_private() {
     let warnings = dir.path().join("smoke.warnings.json");
     fs::remove_file(&warnings).unwrap();
     fs::create_dir(&warnings).unwrap();
-    smoke().expect_err("failure after clearing the previous outputs");
+    smoke_grok1(options()).expect_err("failure after clearing the previous outputs");
     assert!(paths.iter().all(|path| !path.exists()));
     fs::remove_dir(&warnings).unwrap();
     smoke().unwrap();

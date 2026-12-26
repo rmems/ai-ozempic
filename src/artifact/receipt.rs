@@ -1,4 +1,4 @@
-use super::file_digest;
+use super::{ARTIFACT_META_FILE, file_digest};
 use crate::error::{AiOzempicError, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -102,6 +102,35 @@ fn access_descriptor(file: &fs::File) -> std::io::Result<Vec<u32>> {
     Ok(data)
 }
 
+pub(super) fn check_write_destination(path: &Path, metadata: &fs::Metadata) -> Result<()> {
+    if !metadata.file_type().is_file() {
+        return Err(invalid(format!(
+            "receipt output destination is not a regular file: {}",
+            path.display()
+        )));
+    }
+    #[cfg(any(unix, windows))]
+    if link_count(path, metadata)? > 1 {
+        return Err(invalid(format!(
+            "receipt output destination has multiple hard links: {}",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn link_count(_path: &Path, metadata: &fs::Metadata) -> std::io::Result<u64> {
+    use std::os::unix::fs::MetadataExt;
+    Ok(metadata.nlink())
+}
+
+#[cfg(windows)]
+fn link_count(path: &Path, _metadata: &fs::Metadata) -> std::io::Result<u64> {
+    let file = fs::File::open(path)?;
+    Ok(winapi_util::file::information(&file)?.number_of_links())
+}
+
 #[cfg(unix)]
 fn check_replacement_access(path: &Path, metadata: &fs::Metadata) -> Result<()> {
     use std::os::unix::fs::MetadataExt;
@@ -119,7 +148,10 @@ fn check_replacement_access(path: &Path, metadata: &fs::Metadata) -> Result<()> 
 }
 
 #[cfg(windows)]
-fn check_replacement_access(path: &Path, _metadata: &fs::Metadata) -> Result<()> {
+fn check_replacement_access(path: &Path, metadata: &fs::Metadata) -> Result<()> {
+    if metadata.permissions().readonly() {
+        return Err(invalid(format!("output is read-only: {}", path.display())));
+    }
     let probe = tempfile::NamedTempFile::new_in(path.parent().expect("output directory"))?;
     if access_descriptor(&fs::File::open(path)?)? != access_descriptor(probe.as_file())? {
         return Err(invalid(format!(
@@ -158,6 +190,7 @@ pub(super) fn clear_previous_output(
     receipt_path: &Path,
     summary_path: &Path,
     index_path: &Path,
+    emitted: &[&str],
     recognize_summary: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<OutputPermissions> {
     #[cfg(target_os = "linux")]
@@ -167,7 +200,9 @@ pub(super) fn clear_previous_output(
             .expect("receipt has an output directory"),
         "system.posix_acl_default",
     )?;
-    let receipt = check_previous(receipt_path, |path| read_receipt(path).map(|_| ()))?;
+    let receipt = check_previous(receipt_path, |path| {
+        recognize_emitter_receipt(path, summary_path, emitted)
+    })?;
     let summary = check_previous(summary_path, recognize_summary)?;
     let previous = OutputPermissions { summary, receipt };
     let publication = recovery_permissions(&previous, index_path)?;
@@ -180,6 +215,30 @@ pub(super) fn clear_previous_output(
         }
     }
     Ok(publication)
+}
+
+fn recognize_emitter_receipt(path: &Path, summary: &Path, emitted: &[&str]) -> Result<()> {
+    let receipt = read_receipt(path)?;
+    let summary_name = summary.file_name().and_then(|name| name.to_str());
+    let shared_metadata = (!receipt.dry_run).then_some(ARTIFACT_META_FILE);
+    let expected: BTreeSet<_> = emitted
+        .iter()
+        .copied()
+        .chain(summary_name)
+        .chain(shared_metadata)
+        .collect();
+    let actual: BTreeSet<_> = receipt
+        .files
+        .iter()
+        .map(|file| file.path.as_str())
+        .collect();
+    if actual != expected || actual.len() != receipt.files.len() {
+        return Err(invalid(format!(
+            "receipt {} does not match the expected files for this command.              Use another output directory or restore the previous receipt.",
+            path.display()
+        )));
+    }
+    Ok(())
 }
 
 fn recovery_permissions(
