@@ -103,7 +103,7 @@ pub struct QuantizationConfig {
     pub input_format: QuantizationInputFormat,
     /// Optional path to an `xai-dissect` JSON manifest (schema v1).
     ///
-    /// The stream uses this path first, then the first nonempty UTF-8 path
+    /// The stream uses this path first, then the first nonempty path
     /// in `AI_OZEMPIC_MANIFEST` or the legacy `GROK_OZEMPIC_MANIFEST`.
     /// If none is set, it uses the embedded baseline when opted in,
     /// otherwise the legacy `router_patterns` heuristic.

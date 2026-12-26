@@ -335,7 +335,7 @@ fn reject_output_path_collisions(
         reject_manifest_collision(output, path)?;
     }
     for path in manifest_env_paths() {
-        reject_manifest_collision(output, Path::new(&path))?;
+        reject_manifest_collision(output, &path)?;
     }
     reject_input_weight_collisions(input_dir, output)
 }

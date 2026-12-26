@@ -50,7 +50,7 @@ are policy-manifest fallbacks, not inventory scans.
 Runtime resolution is implemented in `stream::resolve_manifest` (first hit wins):
 
 1. Explicit `QuantizationConfig.manifest_path` / CLI `--manifest` (caller-provided).
-2. First nonempty UTF-8 path in `AI_OZEMPIC_MANIFEST` or legacy `GROK_OZEMPIC_MANIFEST`.
+2. First nonempty path in `AI_OZEMPIC_MANIFEST` or legacy `GROK_OZEMPIC_MANIFEST`.
 3. Embedded Grok-1 baseline **only if** `use_embedded_baseline` /
    `--use-embedded-baseline` is set (**opt-in**; default off). The in-tree
    `dissect/grok-1/baseline.json` is a reference copy and is **not** loaded

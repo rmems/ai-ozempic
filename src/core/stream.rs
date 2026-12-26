@@ -93,25 +93,29 @@ pub fn append_grok1_arch_metadata(meta: &mut BTreeMap<String, PackMetaValue>) {
 /// is `None`.
 pub const MANIFEST_ENV_VAR: &str = "AI_OZEMPIC_MANIFEST";
 
-/// First nonempty UTF-8 manifest path, preferring `AI_OZEMPIC_MANIFEST`
+/// First nonempty manifest path, preferring `AI_OZEMPIC_MANIFEST`
 /// over the legacy `GROK_OZEMPIC_MANIFEST`.
 ///
 /// Under `cfg(test)`, unit tests inject a path (or force unset) via
 /// `test_manifest_env` so they never call process-wide `set_var` /
 /// `remove_var` (unsafe on Unix when other threads may read the env).
-pub fn manifest_env_path() -> Option<String> {
+pub fn manifest_env_path() -> Option<PathBuf> {
     #[cfg(test)]
     if let Some(forced) = test_manifest_env::current() {
-        return forced;
+        return forced.map(PathBuf::from);
     }
     manifest_env_paths().next()
 }
 
-/// Nonempty UTF-8 paths from both manifest environment variables, in precedence order.
-pub fn manifest_env_paths() -> impl Iterator<Item = String> {
+/// Nonempty native paths from both manifest environment variables, in precedence order.
+pub fn manifest_env_paths() -> impl Iterator<Item = PathBuf> {
     [MANIFEST_ENV_VAR, "GROK_OZEMPIC_MANIFEST"]
         .into_iter()
-        .filter_map(|key| std::env::var(key).ok().filter(|s| !s.is_empty()))
+        .filter_map(|key| {
+            std::env::var_os(key)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+        })
 }
 
 /// Resolve the xai-dissect manifest that governs this `run_quantization`
@@ -132,8 +136,7 @@ fn resolve_manifest(config: &QuantizationConfig) -> Result<Option<DissectManifes
         return Ok(Some(load_manifest(path)?));
     }
     if let Some(env_path) = manifest_env_path() {
-        let p = std::path::PathBuf::from(env_path);
-        return Ok(Some(load_manifest(&p)?));
+        return Ok(Some(load_manifest(&env_path)?));
     }
     if config.use_embedded_baseline {
         // Embedded baseline: clone once so callers own a DissectManifest.
@@ -925,15 +928,12 @@ mod tests {
         write_safetensors_raw(path, &rows);
     }
 
-    fn scratch_dir(tag: &str) -> std::path::PathBuf {
-        let pid = std::process::id();
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let p = std::env::temp_dir().join(format!("ai-ozempic-stream-{tag}-{pid}-{nanos}"));
-        std::fs::create_dir_all(&p).unwrap();
-        p
+    fn scratch_dir(tag: &str) -> PathBuf {
+        tempfile::Builder::new()
+            .prefix(tag)
+            .tempdir()
+            .expect("temporary stream test directory")
+            .keep()
     }
 
     /// Write the phase-2 parity fixture. Names chosen so the legacy
