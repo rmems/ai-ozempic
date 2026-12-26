@@ -13,7 +13,7 @@ use crate::types::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
@@ -750,21 +750,76 @@ fn validate_full_expected_entries(
     Ok(())
 }
 
+#[derive(Default)]
+struct BlockCounts {
+    tensors: usize,
+    expert_families: usize,
+    routers: usize,
+    norms: usize,
+    projections: usize,
+}
+
+impl BlockCounts {
+    fn record(&mut self, entry: &ArtifactIndexEntry) {
+        self.tensors += 1;
+        self.expert_families += usize::from(entry.kind.starts_with("moe_expert"));
+        self.routers += usize::from(entry.kind == "router");
+        self.norms += usize::from(entry.kind == "block_norm");
+        self.projections += usize::from(entry.kind.starts_with("attn_proj_i8"));
+    }
+
+    fn validate(&self, block: usize, failures: &mut Vec<FailureRecord>) {
+        let mut check = |category: &str, label: &str, expected: usize, actual: usize| {
+            if actual != expected {
+                failures.push(failure(
+                    category,
+                    None,
+                    format!("block_{block:03} expected {expected} {label}, got {actual}"),
+                ));
+            }
+        };
+        check(
+            "missing_tensor",
+            "tensors",
+            GROK1_BLOCK_TENSORS,
+            self.tensors,
+        );
+        check(
+            "expert_family_missing",
+            "expert families",
+            GROK1_EXPERT_FAMILIES_PER_BLOCK,
+            self.expert_families,
+        );
+        check("router_count_mismatch", "router", 1, self.routers);
+        check(
+            "missing_tensor",
+            "block norms",
+            GROK1_NORMS_PER_BLOCK,
+            self.norms,
+        );
+        check(
+            "missing_tensor",
+            "attention projection (attn_proj_i8) tensors",
+            GROK1_UNKNOWN_DENSE_PER_BLOCK,
+            self.projections,
+        );
+    }
+}
+
 fn validate_smoke_entries(
     entries: &[ArtifactIndexEntry],
     block: usize,
     include_embedding: bool,
     include_final_norm: bool,
 ) -> Result<()> {
-    let block_entries: Vec<_> = entries
-        .iter()
-        .filter(|entry| entry.block == Some(block))
-        .collect();
-    if block_entries.len() != GROK1_BLOCK_TENSORS {
+    let mut counts = BlockCounts::default();
+    for entry in entries.iter().filter(|entry| entry.block == Some(block)) {
+        counts.record(entry);
+    }
+    if counts.tensors != GROK1_BLOCK_TENSORS {
         return Err(GrokOzempicError::ArtifactValidation(format!(
             "smoke block_{block:03} tensor count mismatch: expected {}, got {}",
-            GROK1_BLOCK_TENSORS,
-            block_entries.len()
+            GROK1_BLOCK_TENSORS, counts.tensors
         )));
     }
     if include_embedding
@@ -785,19 +840,13 @@ fn validate_smoke_entries(
             "smoke run requested final norm but it is absent from smoke index".to_string(),
         ));
     }
-    let router_count = block_entries
-        .iter()
-        .filter(|entry| entry.kind == "router")
-        .count();
+    let router_count = counts.routers;
     if router_count != 1 {
         return Err(GrokOzempicError::ArtifactValidation(format!(
             "smoke block_{block:03} router count mismatch: expected 1, got {router_count}"
         )));
     }
-    let expert_families = block_entries
-        .iter()
-        .filter(|entry| entry.kind.starts_with("moe_expert"))
-        .count();
+    let expert_families = counts.expert_families;
     if expert_families != GROK1_EXPERT_FAMILIES_PER_BLOCK {
         return Err(GrokOzempicError::ArtifactValidation(format!(
             "smoke block_{block:03} expert family count mismatch: expected {}, got {}",
@@ -817,14 +866,27 @@ fn build_validation_report(
 ) -> ValidationReport {
     let mut failures = Vec::new();
     let warnings = planned_warnings();
-    let mut names = HashSet::new();
     let mut duplicates = BTreeSet::new();
     let mut actual_names = BTreeSet::new();
+
+    // Full indexes must account for missing blocks. Smoke reports only
+    // validate observed blocks. Keep both in ascending diagnostic order.
+    let full = index.mode == "full";
+    let mut blocks = BTreeMap::<usize, BlockCounts>::new();
+    if full {
+        for block in 0..GROK1_BLOCK_COUNT as usize {
+            blocks.insert(block, BlockCounts::default());
+        }
+    }
     for entry in &index.entries {
-        if !names.insert(entry.source_tensor_name.as_str()) {
+        if let Some(block) = entry.block
+            && (!full || block < GROK1_BLOCK_COUNT as usize)
+        {
+            blocks.entry(block).or_default().record(entry);
+        }
+        if !actual_names.insert(&entry.source_tensor_name) {
             duplicates.insert(entry.source_tensor_name.clone());
         }
-        actual_names.insert(entry.source_tensor_name.clone());
     }
     for duplicate in duplicates {
         failures.push(failure(
@@ -871,7 +933,7 @@ fn build_validation_report(
             "artifact index model_family is not grok-1",
         ));
     }
-    if index.mode == "full" && index.entries.len() != GROK1_TENSOR_TOTAL {
+    if full && index.entries.len() != GROK1_TENSOR_TOTAL {
         failures.push(failure(
             "missing_tensor",
             None,
@@ -901,15 +963,15 @@ fn build_validation_report(
         ));
     }
     if let Some(expected_entries) = expected_entries {
-        let expected_names: BTreeSet<_> = expected_entries.keys().cloned().collect();
-        for missing in expected_names.difference(&actual_names) {
+        let expected_names: BTreeSet<_> = expected_entries.keys().collect();
+        for &missing in expected_names.difference(&actual_names) {
             failures.push(failure(
                 "missing_tensor",
                 Some(missing.clone()),
                 "expected tensor is missing from artifact index",
             ));
         }
-        for unexpected in actual_names.difference(&expected_names) {
+        for &unexpected in actual_names.difference(&expected_names) {
             failures.push(failure(
                 "manifest_artifact_mismatch",
                 Some(unexpected.clone()),
@@ -1089,87 +1151,10 @@ fn build_validation_report(
         }
     }
 
-    let mut expert_association_count = 0usize;
-    let blocks: Vec<_> = if index.mode == "full" {
-        (0..GROK1_BLOCK_COUNT as usize).collect()
-    } else {
-        index
-            .entries
-            .iter()
-            .filter_map(|entry| entry.block)
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect()
-    };
-    for block in blocks {
-        let block_entries: Vec<_> = index
-            .entries
-            .iter()
-            .filter(|entry| entry.block == Some(block))
-            .collect();
-        if block_entries.len() != GROK1_BLOCK_TENSORS {
-            failures.push(failure(
-                "missing_tensor",
-                None,
-                format!(
-                    "block_{block:03} expected {GROK1_BLOCK_TENSORS} tensors, got {}",
-                    block_entries.len()
-                ),
-            ));
-        }
-        let families = index
-            .entries
-            .iter()
-            .filter(|entry| entry.block == Some(block) && entry.kind.starts_with("moe_expert"))
-            .count();
-        if families != GROK1_EXPERT_FAMILIES_PER_BLOCK {
-            failures.push(failure(
-                "expert_family_missing",
-                None,
-                format!(
-                    "block_{block:03} expected {} expert families, got {families}",
-                    GROK1_EXPERT_FAMILIES_PER_BLOCK
-                ),
-            ));
-        }
-        let router_count = block_entries
-            .iter()
-            .filter(|entry| entry.kind == "router")
-            .count();
-        if router_count != 1 {
-            failures.push(failure(
-                "router_count_mismatch",
-                None,
-                format!("block_{block:03} expected 1 router, got {router_count}"),
-            ));
-        }
-        let norm_count = block_entries
-            .iter()
-            .filter(|entry| entry.kind == "block_norm")
-            .count();
-        if norm_count != GROK1_NORMS_PER_BLOCK {
-            failures.push(failure(
-                "missing_tensor",
-                None,
-                format!(
-                    "block_{block:03} expected {GROK1_NORMS_PER_BLOCK} block norms, got {norm_count}"
-                ),
-            ));
-        }
-        let attn_proj_i8_count = block_entries
-            .iter()
-            .filter(|entry| entry.kind.starts_with("attn_proj_i8"))
-            .count();
-        if attn_proj_i8_count != GROK1_UNKNOWN_DENSE_PER_BLOCK {
-            failures.push(failure(
-                "missing_tensor",
-                None,
-                format!(
-                    "block_{block:03} expected {GROK1_UNKNOWN_DENSE_PER_BLOCK} attention projection (attn_proj_i8) tensors, got {attn_proj_i8_count}"
-                ),
-            ));
-        }
-        expert_association_count += families * GROK1_EXPERT_COUNT as usize;
+    let mut expert_association_count = 0;
+    for (block, counts) in blocks {
+        counts.validate(block, &mut failures);
+        expert_association_count += counts.expert_families * GROK1_EXPERT_COUNT as usize;
     }
 
     let source_total_bytes: u64 = index.entries.iter().map(|entry| entry.byte_len).sum();
@@ -1193,7 +1178,7 @@ fn build_validation_report(
             ),
         ));
     }
-    if index.mode == "full" && source_total_bytes != GROK1_TENSOR_TOTAL_BYTES {
+    if full && source_total_bytes != GROK1_TENSOR_TOTAL_BYTES {
         failures.push(failure(
             "byte_mismatch",
             None,
@@ -1262,7 +1247,7 @@ fn build_validation_report(
 
     ValidationReport {
         status: if failures.is_empty() { "PASS" } else { "FAIL" }.to_string(),
-        source_tensor_count: if index.mode == "full" {
+        source_tensor_count: if full {
             GROK1_TENSOR_TOTAL
         } else {
             index.entries.len()
@@ -1983,6 +1968,55 @@ mod tests {
         .expect("checksums write");
         let err = validate_checkpoint_checksums(&checkpoint).expect_err("symlink escape must fail");
         assert!(err.to_string().contains("resolves outside checkpoint root"));
+    }
+
+    #[test]
+    fn block_diagnostics_distinguish_full_and_observed_blocks() {
+        let mut entries = planned_grok1_entries(true, true, None).unwrap();
+        // Move one whole block outside the inventory, then drop its router.
+        let extra = GROK1_BLOCK_COUNT as usize;
+        for entry in &mut entries {
+            if entry.block == Some(2) {
+                entry.block = Some(extra);
+            }
+        }
+        entries.retain(|entry| !(entry.block == Some(extra) && entry.kind == "router"));
+        let mut index = build_index("full", GROK1_ARTIFACT_FORMAT, true, entries);
+        let diagnostics = |index: &ArtifactIndex| {
+            let report =
+                build_validation_report(index, GROK1_ARTIFACT_FORMAT, true, true, None, None);
+            let messages = report
+                .failures
+                .into_iter()
+                .map(|f| f.message)
+                .filter(|m| m.starts_with("block_"))
+                .collect::<Vec<_>>();
+            (messages, report.expert_association_count)
+        };
+        let (full, associations) = diagnostics(&index);
+        assert_eq!(
+            full,
+            [
+                "block_002 expected 12 tensors, got 0",
+                "block_002 expected 3 expert families, got 0",
+                "block_002 expected 1 router, got 0",
+                "block_002 expected 4 block norms, got 0",
+                "block_002 expected 4 attention projection (attn_proj_i8) tensors, got 0",
+            ]
+        );
+        let per_block = GROK1_EXPERT_FAMILIES_PER_BLOCK * GROK1_EXPERT_COUNT as usize;
+        assert_eq!(associations, (extra - 1) * per_block);
+
+        index.mode = "smoke".into();
+        let (smoke, associations) = diagnostics(&index);
+        assert_eq!(
+            smoke,
+            [
+                format!("block_{extra:03} expected 12 tensors, got 11"),
+                format!("block_{extra:03} expected 1 router, got 0"),
+            ]
+        );
+        assert_eq!(associations, extra * per_block);
     }
 
     #[test]
