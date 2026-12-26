@@ -42,4 +42,4 @@ jobs:
         with:
           files: lcov.info
           fail_ci_if_error: true
-          # token omitted — authenticated via OIDC (id-token: write)
+          use_oidc: true
