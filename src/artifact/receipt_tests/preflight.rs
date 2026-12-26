@@ -147,18 +147,16 @@ fn portable_artifact_receipt_preserves_prior_receipt_when_summary_is_readonly() 
 fn portable_artifact_receipt_preserves_outputs_when_index_is_readonly() {
     let dir = tempfile::tempdir().unwrap();
     let manifest = write_manifest(dir.path());
-    let run = || {
-        smoke_grok1_with_receipt(SmokeOptions {
-            checkpoint: None,
-            manifest: &manifest,
-            output_root: dir.path(),
-            block: 0,
-            include_embedding: false,
-            include_final_norm: false,
-            dry_run: true,
-        })
+    let options = || SmokeOptions {
+        checkpoint: None,
+        manifest: &manifest,
+        output_root: dir.path(),
+        block: 0,
+        include_embedding: false,
+        include_final_norm: false,
+        dry_run: true,
     };
-    run().unwrap();
+    smoke_grok1_with_receipt(options()).unwrap();
     let receipt = dir.path().join("smoke.receipt.json");
     let index = dir.path().join("smoke.index.json");
     let summary = dir.path().join("smoke.summary.md");
@@ -167,11 +165,13 @@ fn portable_artifact_receipt_preserves_outputs_when_index_is_readonly() {
     let mut readonly = original.clone();
     readonly.set_readonly(true);
     fs::set_permissions(&index, readonly).unwrap();
-    let result = run();
+    let results = [smoke_grok1_with_receipt(options()), smoke_grok1(options())];
     fs::set_permissions(&index, original).unwrap();
 
-    let error = result.expect_err("refuse a read-only metadata index");
-    assert!(error.to_string().contains("is read-only"));
+    for result in results {
+        let error = result.expect_err("refuse a read-only metadata index");
+        assert!(error.to_string().contains("is read-only"));
+    }
     assert_eq!(fs::read(&summary).unwrap(), saved);
     verify_artifact_receipt(&receipt).unwrap();
 }

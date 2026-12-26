@@ -314,12 +314,10 @@ fn portable_artifact_receipt_rerun_keeps_private_files_private() {
     fs::remove_file(&paths[1]).unwrap();
     smoke().unwrap();
     check_modes();
-    let warnings = dir.path().join("smoke.warnings.json");
-    fs::remove_file(&warnings).unwrap();
-    fs::create_dir(&warnings).unwrap();
-    smoke_grok1(options()).expect_err("failure after clearing the previous outputs");
-    assert!(paths.iter().all(|path| !path.exists()));
-    fs::remove_dir(&warnings).unwrap();
+    // Model interruption after invalidation leaves the index as the recovery marker.
+    for path in &paths {
+        fs::remove_file(path).unwrap();
+    }
     smoke().unwrap();
     verify_artifact_receipt(&paths[1]).unwrap();
     check_modes();

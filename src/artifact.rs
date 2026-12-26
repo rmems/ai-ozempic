@@ -1305,7 +1305,16 @@ fn planned_warnings() -> Vec<WarningRecord> {
 
 const ARTIFACT_META_FILE: &str = "artifact.saaq-g1-v0.meta";
 
-fn preflight_receipted_writes(output_root: &Path, dry_run: bool, files: &[&str]) -> Result<()> {
+fn preflight_receipted_writes(
+    output_root: &Path,
+    receipt_path: &Path,
+    emit_receipt: bool,
+    dry_run: bool,
+    files: &[&str],
+) -> Result<()> {
+    if !emit_receipt && !receipt_path.try_exists()? {
+        return Ok(());
+    }
     let shared_metadata = (!dry_run).then_some(ARTIFACT_META_FILE);
     for name in files.iter().copied().chain(shared_metadata) {
         let path = output_root.join(name);
@@ -1332,9 +1341,13 @@ fn write_conversion_outputs(
     let index_path = "artifact.index.json";
     let warning_path = "warnings.json";
     let emitted = [manifest, index_path, PLAN_FINGERPRINTS_FILE, warning_path];
-    if emit_receipt {
-        preflight_receipted_writes(output_root, index.dry_run, &emitted)?;
-    }
+    preflight_receipted_writes(
+        output_root,
+        &receipt_path,
+        emit_receipt,
+        index.dry_run,
+        &emitted,
+    )?;
     let summary = "conversion.summary.md";
     let summary_text = conversion_summary(index);
     let index_file = output_root.join(index_path);
@@ -1383,9 +1396,13 @@ fn write_smoke_outputs(
     let index_path = "smoke.index.json";
     let warning_path = "smoke.warnings.json";
     let emitted = [index_path, SMOKE_PLAN_FINGERPRINTS_FILE, warning_path];
-    if emit_receipt {
-        preflight_receipted_writes(output_root, index.dry_run, &emitted)?;
-    }
+    preflight_receipted_writes(
+        output_root,
+        &receipt_path,
+        emit_receipt,
+        index.dry_run,
+        &emitted,
+    )?;
     let summary = "smoke.summary.md";
     let summary_text = smoke_summary(index);
     let index_file = output_root.join(index_path);
