@@ -14,7 +14,7 @@ record.
 
 `resolve_manifest` **accepts** V2 structural manifests, and V2 is **fail-closed**:
 a tensor whose name matches no explicit rule raises
-`GrokOzempicError::ManifestV2UnmatchedTensor` instead of falling through to
+`AiOzempicError::ManifestV2UnmatchedTensor` instead of falling through to
 `defaults`. That is the whole point — routers and norms cannot be silently
 ternary-quantized by a name-convention mismatch.
 
@@ -42,7 +42,7 @@ cargo test --features cli --locked run3_conversion_manifest_names_fully_classifi
 - **#103** added the missing safetensors coverage, including the Other-dtype
   pre-skip path that had none. Verified by mutation: deleting the safetensors
   guard fails exactly one test.
-- **#102** made `GROK_OZEMPIC_DISSECT_RUN` accept the run root as well as the
+- **#102** made `AI_OZEMPIC_DISSECT_RUN` accept the run root as well as the
   resolved run3 dir, and made it **panic** when set but unresolvable instead of
   skipping. A `skip:` from that test now means "not configured", never
   "configured and ignored".

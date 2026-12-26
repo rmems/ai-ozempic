@@ -35,7 +35,7 @@ If the stream classifies checkpoint/logical names against the wrong conventionâ€
 - This crate **never writes** manifests and must not invent schema fields.
 - Delivery precedence in `stream::resolve_manifest`:
   1. Explicit `manifest_path` / CLI `--manifest`
-  2. Nonempty `GROK_OZEMPIC_MANIFEST` env
+  2. Nonempty `AI_OZEMPIC_MANIFEST` env, then legacy `GROK_OZEMPIC_MANIFEST`
   3. Embedded Grok-1 baseline **only if** `use_embedded_baseline` / `--use-embedded-baseline` is set (opt-in; default off)
   4. Else `None` â†’ legacy `router_patterns` substring heuristic in selection
 

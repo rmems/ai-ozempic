@@ -3,7 +3,7 @@
 //! The policy manifest (`xai-dissect.manifest`) has no per-tensor dtype or
 //! byte counts — [`crate::core::manifest::ManifestBlock`] is advisory identity
 //! only. The real scan lives in a different document: `exports/<slug>/inventory.json`,
-//! the canonical tensor catalog in xai-dissect's grok-ozempic handoff contract.
+//! the canonical tensor catalog in xai-dissect's ai-ozempic handoff contract.
 //! This module reads that existing schema. It does **not** invent policy-manifest
 //! fields.
 //!
@@ -12,7 +12,7 @@
 //! hard-errors — a document that disagrees with itself is rejected rather than
 //! ignored.
 
-use crate::error::{GrokOzempicError, Result};
+use crate::error::{AiOzempicError, Result};
 use crate::reports::schema::TensorTotals;
 use serde::Deserialize;
 use std::fs;
@@ -115,7 +115,7 @@ struct DeclaredTotals {
 
 /// Load and validate an xai-dissect `inventory.json` from disk.
 pub fn load_inventory_scan(path: &Path) -> Result<InventoryScan> {
-    let bytes = fs::read(path).map_err(|e| GrokOzempicError::ManifestIo {
+    let bytes = fs::read(path).map_err(|e| AiOzempicError::ManifestIo {
         path: path.display().to_string(),
         source: e,
     })?;
@@ -130,7 +130,7 @@ pub fn load_inventory_scan(path: &Path) -> Result<InventoryScan> {
 /// add up to the same tensor/byte totals.
 pub fn parse_inventory_scan_bytes(bytes: &[u8], label: &str) -> Result<InventoryScan> {
     let doc: InventoryScanDoc =
-        serde_json::from_slice(bytes).map_err(|e| GrokOzempicError::ManifestParse {
+        serde_json::from_slice(bytes).map_err(|e| AiOzempicError::ManifestParse {
             path: label.to_string(),
             source: e,
         })?;
@@ -158,24 +158,24 @@ pub fn parse_inventory_scan_bytes(bytes: &[u8], label: &str) -> Result<Inventory
 
 fn validate_scan_header(doc: &InventoryScanDoc, label: &str) -> Result<()> {
     if doc.schema_version != INVENTORY_SCAN_SCHEMA_VERSION {
-        return Err(GrokOzempicError::ManifestSchemaVersion {
+        return Err(AiOzempicError::ManifestSchemaVersion {
             got: doc.schema_version,
             expected: INVENTORY_SCAN_SCHEMA_VERSION,
         });
     }
     if doc.model_family != GROK1_FAMILY {
-        return Err(GrokOzempicError::InvalidConfig(format!(
+        return Err(AiOzempicError::InvalidConfig(format!(
             "{label}: inventory scan currently supports only {GROK1_FAMILY}; got {}",
             doc.model_family
         )));
     }
     if doc.tensors.is_empty() {
-        return Err(GrokOzempicError::ArtifactValidation(format!(
+        return Err(AiOzempicError::ArtifactValidation(format!(
             "{label}: inventory scan `tensors` array is empty"
         )));
     }
     if doc.shard_count == 0 {
-        return Err(GrokOzempicError::ArtifactValidation(format!(
+        return Err(AiOzempicError::ArtifactValidation(format!(
             "{label}: inventory scan shard_count is 0 but tensors is nonempty"
         )));
     }
@@ -184,18 +184,18 @@ fn validate_scan_header(doc: &InventoryScanDoc, label: &str) -> Result<()> {
 
 fn scan_tensor_from_doc(t: &ScanTensorDoc, index: usize, label: &str) -> Result<ScanTensor> {
     let numel = numel(&t.shape).ok_or_else(|| {
-        GrokOzempicError::ArtifactValidation(format!(
+        AiOzempicError::ArtifactValidation(format!(
             "{label}: tensors[{index}] shape {:?} overflows u64 element count",
             t.shape
         ))
     })?;
     let expected_nbytes = numel.checked_mul(t.dtype.itemsize()).ok_or_else(|| {
-        GrokOzempicError::ArtifactValidation(format!(
+        AiOzempicError::ArtifactValidation(format!(
             "{label}: tensors[{index}] nbytes overflows u64"
         ))
     })?;
     if t.nbytes != expected_nbytes {
-        return Err(GrokOzempicError::ArtifactValidation(format!(
+        return Err(AiOzempicError::ArtifactValidation(format!(
             "{label}: tensors[{index}] nbytes {} does not match shape {:?} dtype {:?} (expected {expected_nbytes})",
             t.nbytes, t.shape, t.dtype
         )));
@@ -230,12 +230,12 @@ fn totals_from_tensors(tensors: &[ScanTensor]) -> Result<TensorTotals> {
         // `scan_tensor_from_doc` already proved nbytes == numel * itemsize.
         let n = t.nbytes / t.dtype.itemsize();
         total_elements = total_elements.checked_add(n).ok_or_else(|| {
-            GrokOzempicError::ArtifactValidation(
+            AiOzempicError::ArtifactValidation(
                 "inventory scan total_elements overflows u64".to_string(),
             )
         })?;
         total_bytes = total_bytes.checked_add(t.nbytes).ok_or_else(|| {
-            GrokOzempicError::ArtifactValidation(
+            AiOzempicError::ArtifactValidation(
                 "inventory scan total_bytes overflows u64".to_string(),
             )
         })?;
@@ -296,7 +296,7 @@ fn reject_totals_mismatch(
     if mismatches.is_empty() {
         return Ok(());
     }
-    Err(GrokOzempicError::ArtifactValidation(format!(
+    Err(AiOzempicError::ArtifactValidation(format!(
         "{label}: inventory scan `totals` do not match the `tensors` array ({})",
         mismatches.join("; ")
     )))
@@ -318,13 +318,13 @@ fn reject_block_mismatch(
     }
     let (tensor_count, nbytes) = sum_block_summaries(label, blocks)?;
     if tensor_count != derived.total as u64 {
-        return Err(GrokOzempicError::ArtifactValidation(format!(
+        return Err(AiOzempicError::ArtifactValidation(format!(
             "{label}: inventory scan block summaries count {tensor_count} tensors, tensors array has {}",
             derived.total
         )));
     }
     if nbytes != derived.total_bytes {
-        return Err(GrokOzempicError::ArtifactValidation(format!(
+        return Err(AiOzempicError::ArtifactValidation(format!(
             "{label}: inventory scan block summaries sum to {nbytes} bytes, tensors array sums to {}",
             derived.total_bytes
         )));
@@ -354,6 +354,6 @@ fn sum_block_summaries(label: &str, blocks: &[BlockSummaryDoc]) -> Result<(u64, 
 
 fn add_u64(acc: u64, n: u64, label: &str, what: &str) -> Result<u64> {
     acc.checked_add(n).ok_or_else(|| {
-        GrokOzempicError::ArtifactValidation(format!("{label}: inventory scan {what}"))
+        AiOzempicError::ArtifactValidation(format!("{label}: inventory scan {what}"))
     })
 }

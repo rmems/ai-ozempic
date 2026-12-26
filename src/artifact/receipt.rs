@@ -1,5 +1,5 @@
 use super::{ARTIFACT_META_FILE, file_digest};
-use crate::error::{GrokOzempicError, Result};
+use crate::error::{AiOzempicError, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fs;
@@ -50,7 +50,7 @@ pub(super) fn guard_shared_metadata(dry_run: bool, other_receipt: &Path) -> Resu
             "writing shared metadata would invalidate {}; choose another output directory",
             other_receipt.display()
         ))),
-        Err(GrokOzempicError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(AiOzempicError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),
     }
 }
@@ -288,7 +288,7 @@ fn recovery_permissions(
 pub(super) fn records_file(receipt_path: &Path, path: &Path) -> Result<bool> {
     let receipt = match read_receipt(receipt_path) {
         Ok(receipt) => receipt,
-        Err(GrokOzempicError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+        Err(AiOzempicError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(false);
         }
         Err(error) => return Err(error),
@@ -427,7 +427,7 @@ fn read_receipt(receipt_path: &Path) -> Result<ArtifactReceipt> {
     Ok(receipt)
 }
 
-fn invalid_receipt(path: &Path, reason: impl std::fmt::Display) -> GrokOzempicError {
+fn invalid_receipt(path: &Path, reason: impl std::fmt::Display) -> AiOzempicError {
     invalid(format!(
         "invalid receipt {}: {reason}. If you know this receipt is damaged, move it aside \
          and rerun the original command. If the previous summary cannot be recognized, \
@@ -483,6 +483,6 @@ fn is_windows_device_name(path: &str) -> bool {
         )
 }
 
-fn invalid(message: impl Into<String>) -> GrokOzempicError {
-    GrokOzempicError::ArtifactValidation(message.into())
+fn invalid(message: impl Into<String>) -> AiOzempicError {
+    AiOzempicError::ArtifactValidation(message.into())
 }

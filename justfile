@@ -1,4 +1,4 @@
-# grok-ozempic verification surface (#62 / RM-250)
+# ai-ozempic verification surface (#62 / RM-250)
 #
 # Named tiers for humans and coding agents. Prefer these over rediscovering
 # Cargo features, Python test modules, or local checkpoint paths.
@@ -6,7 +6,7 @@
 # Discovery:  just --list
 # Pre-push gate: just review  (see REVIEW.md)
 # No multi-GiB weights required for: check, test, build, ci, review, doctor
-# experiment-smoke needs local CKPT / GROK_OZEMPIC_DISSECT_RUN (fails loud if missing)
+# experiment-smoke needs local CKPT / AI_OZEMPIC_DISSECT_RUN (fails loud if missing)
 # review-full / qodana need the Qodana CLI (and usually Docker)
 # Kernel CUDA benches live in myelin-accelerator, not here.
 
@@ -246,7 +246,7 @@ experiment-smoke:
     set -euo pipefail
     echo '+ cargo build --release --features cli --locked'
     cargo build --release --features cli --locked
-    bin=target/release/grok-ozempic
+    bin=target/release/ai-ozempic
     echo "+ ${bin} quantize-goz1 --help"
     "${bin}" quantize-goz1 --help >/dev/null
     echo "+ ${bin} validate-ingest --help"
@@ -263,16 +263,13 @@ experiment-smoke:
       CKPT=""
     fi
 
-    # GROK_OZEMPIC_DISSECT_RUN may be either:
+    # AI_OZEMPIC_DISSECT_RUN may be either:
     #   (a) run root (.../LATEST_CORRECT_GROK1_RUN) — scripts/block_pilot_goz1.sh style, or
     #   (b) already-resolved run3 dir (.../manifests/xai-grok-1-ckpt-0) — Rust test contract
     #       in stream.rs (joins conversion-manifest.json directly).
-    if [[ -n "${GROK_OZEMPIC_DISSECT_RUN-}" ]]; then
-      DISSECT_RUN="${GROK_OZEMPIC_DISSECT_RUN}"
-    elif [[ -n "${home}" ]]; then
+    DISSECT_RUN="${AI_OZEMPIC_DISSECT_RUN:-${GROK_OZEMPIC_DISSECT_RUN-}}"
+    if [[ -z "${DISSECT_RUN}" && -n "${home}" ]]; then
       DISSECT_RUN="${home}/rmems/grok-result/xai-dissect/LATEST_CORRECT_GROK1_RUN"
-    else
-      DISSECT_RUN=""
     fi
     RUN3=""
     if [[ -n "${DISSECT_RUN}" ]]; then
@@ -293,8 +290,8 @@ experiment-smoke:
     fi
 
     if [[ -z "${RUN3}" ]]; then
-      echo "error: could not resolve run3 manifests from GROK_OZEMPIC_DISSECT_RUN=${DISSECT_RUN:-'(unset)'}" >&2
-      echo "       set GROK_OZEMPIC_DISSECT_RUN to either the xai-dissect run root or the" >&2
+      echo "error: could not resolve run3 manifests from AI_OZEMPIC_DISSECT_RUN=${DISSECT_RUN:-'(unset)'}" >&2
+      echo "       set AI_OZEMPIC_DISSECT_RUN to either the xai-dissect run root or the" >&2
       echo "       .../manifests/xai-grok-1-ckpt-0 directory (must contain conversion-manifest.json)" >&2
       missing=1
     else
@@ -306,7 +303,7 @@ experiment-smoke:
       done
     fi
     if [[ ${missing} -eq 0 ]]; then
-      echo "ok: GROK_OZEMPIC_DISSECT_RUN=${DISSECT_RUN}"
+      echo "ok: AI_OZEMPIC_DISSECT_RUN=${DISSECT_RUN}"
       echo "ok: run3 manifests=${RUN3}"
       echo "ok: experiment data present (not running full pilot; use scripts/block_pilot_goz1.sh)"
     else
@@ -376,12 +373,12 @@ doctor:
     else
       status missing "Cargo.toml (run from repo root)"
     fi
-    if [[ -x target/release/grok-ozempic ]]; then
-      status ok "release binary target/release/grok-ozempic"
-    elif [[ -x target/debug/grok-ozempic ]]; then
-      status ok "debug binary target/debug/grok-ozempic"
+    if [[ -x target/release/ai-ozempic ]]; then
+      status ok "release binary target/release/ai-ozempic"
+    elif [[ -x target/debug/ai-ozempic ]]; then
+      status ok "debug binary target/debug/ai-ozempic"
     else
-      status warn "no grok-ozempic binary built yet (cargo build --features cli)"
+      status warn "no ai-ozempic binary built yet (cargo build --features cli)"
     fi
     if [[ -f dissect/grok-1/structural-manifest.json ]]; then
       status ok "dissect/grok-1/structural-manifest.json"
@@ -403,12 +400,9 @@ doctor:
     else
       CKPT=""
     fi
-    if [[ -n "${GROK_OZEMPIC_DISSECT_RUN-}" ]]; then
-      DISSECT_RUN="${GROK_OZEMPIC_DISSECT_RUN}"
-    elif [[ -n "${home}" ]]; then
+    DISSECT_RUN="${AI_OZEMPIC_DISSECT_RUN:-${GROK_OZEMPIC_DISSECT_RUN-}}"
+    if [[ -z "${DISSECT_RUN}" && -n "${home}" ]]; then
       DISSECT_RUN="${home}/rmems/grok-result/xai-dissect/LATEST_CORRECT_GROK1_RUN"
-    else
-      DISSECT_RUN=""
     fi
     # Accept run root or already-resolved manifests dir (see experiment-smoke).
     RUN3=""
@@ -426,12 +420,12 @@ doctor:
     else
       status missing "CKPT=${CKPT:-'(unset)'} (set CKPT for experiments)"
     fi
-    if [[ -z "${home}" && -z "${GROK_OZEMPIC_DISSECT_RUN-}" ]]; then
-      status warn "HOME unset and GROK_OZEMPIC_DISSECT_RUN unset — cannot form default run3 path"
+    if [[ -z "${home}" && -z "${DISSECT_RUN}" ]]; then
+      status warn "HOME unset and AI_OZEMPIC_DISSECT_RUN unset — cannot form default run3 path"
     elif [[ -n "${DISSECT_RUN}" && -d "${DISSECT_RUN}" ]]; then
-      status ok "GROK_OZEMPIC_DISSECT_RUN=${DISSECT_RUN}"
+      status ok "AI_OZEMPIC_DISSECT_RUN=${DISSECT_RUN}"
     else
-      status missing "GROK_OZEMPIC_DISSECT_RUN=${DISSECT_RUN:-'(unset)'}"
+      status missing "AI_OZEMPIC_DISSECT_RUN=${DISSECT_RUN:-'(unset)'}"
     fi
     if [[ -z "${RUN3}" ]]; then
       status missing "run3 manifests (conversion-manifest.json not found under DISSECT_RUN)"

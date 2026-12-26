@@ -1,6 +1,6 @@
 //! Backend-agnostic, weight-free planning contracts for hybrid MoE stages.
 //!
-//! These types extract the orchestration seam used by grok-ozempic's precision
+//! These types extract the orchestration seam used by ai-ozempic's precision
 //! policy. They describe intent only: no checkpoint is opened and no
 //! quantization or GOZ1 packing is performed.
 
@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     core::{manifest::DissectManifest, precision::decide_for_tensor, selection::TensorClass},
-    error::{GrokOzempicError, Result},
+    error::{AiOzempicError, Result},
     types::{QuantizationConfig, TensorPrecision},
 };
 
@@ -79,11 +79,11 @@ pub struct StagePlanningReport {
 ///
 /// `TensorClass::Default` is resolved through [`decide_for_tensor`] so a
 /// manifest's `defaults.precision` (fp16 / preserve / ternary_snn) is honored.
-/// Missing default precision is [`GrokOzempicError::MissingDefaultPrecision`].
+/// Missing default precision is [`AiOzempicError::MissingDefaultPrecision`].
 ///
 /// # Errors
 ///
-/// Returns [`GrokOzempicError::StagePlan`] when a request cannot be mapped, or
+/// Returns [`AiOzempicError::StagePlan`] when a request cannot be mapped, or
 /// forwards precision-policy errors from [`decide_for_tensor`].
 pub trait HybridStagePlanner {
     /// Produce planning metadata for `stages` without executing the operations.
@@ -112,7 +112,7 @@ fn plan_stage(
     config: &QuantizationConfig,
 ) -> Result<StagePlan> {
     if stage.name.trim().is_empty() {
-        return Err(GrokOzempicError::StagePlan(
+        return Err(AiOzempicError::StagePlan(
             "stage name must not be empty".into(),
         ));
     }
@@ -223,7 +223,7 @@ mod tests {
             None,
         )
         .unwrap_err();
-        assert!(matches!(error, GrokOzempicError::StagePlan(_)));
+        assert!(matches!(error, AiOzempicError::StagePlan(_)));
     }
 
     #[test]
@@ -262,7 +262,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(
-            matches!(error, GrokOzempicError::MissingDefaultPrecision),
+            matches!(error, AiOzempicError::MissingDefaultPrecision),
             "got {error:?}"
         );
     }

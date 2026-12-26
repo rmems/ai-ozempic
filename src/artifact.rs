@@ -7,7 +7,7 @@ pub use receipt::{
 use crate::core::dry_run::OperationKind;
 use crate::core::manifest::{DissectManifest, parse_manifest_bytes};
 use crate::core::stream::{GROK1_BLOCK_COUNT, GROK1_EXPERT_COUNT};
-use crate::error::{GrokOzempicError, Result};
+use crate::error::{AiOzempicError, Result};
 use crate::types::{
     GROK1_BLOCK_SLOTS, GROK1_HIDDEN_DIM, GROK1_TENSOR_TOTAL, GROK1_TENSOR_TOTAL_BYTES,
 };
@@ -26,6 +26,8 @@ pub const GROK1_BLOCK_TENSORS: usize = 12;
 pub const GROK1_NORMS_PER_BLOCK: usize = 4;
 pub const GROK1_UNKNOWN_DENSE_PER_BLOCK: usize = 4;
 
+// Wire identifier shared with artifacts produced before the package rename.
+const ARTIFACT_INDEX_SCHEMA: &str = "grok-ozempic.artifact_index";
 const EMBEDDING_BYTES: u64 = 3_221_225_472;
 const FINAL_NORM_BYTES: u64 = 24_576;
 const NORM_BYTES: u64 = 24_576;
@@ -128,7 +130,7 @@ pub fn validate_ingest_path(
     manifest_path: &Path,
     checkpoint: Option<&Path>,
 ) -> Result<DissectManifest> {
-    let manifest_bytes = fs::read(manifest_path).map_err(|e| GrokOzempicError::ManifestIo {
+    let manifest_bytes = fs::read(manifest_path).map_err(|e| AiOzempicError::ManifestIo {
         path: manifest_path.display().to_string(),
         source: e,
     })?;
@@ -137,13 +139,13 @@ pub fn validate_ingest_path(
 
     if let Some(checkpoint) = checkpoint {
         if !checkpoint.exists() {
-            return Err(GrokOzempicError::ArtifactValidation(format!(
+            return Err(AiOzempicError::ArtifactValidation(format!(
                 "checkpoint path does not exist: {}",
                 checkpoint.display()
             )));
         }
         if !checkpoint.is_dir() {
-            return Err(GrokOzempicError::ArtifactValidation(format!(
+            return Err(AiOzempicError::ArtifactValidation(format!(
                 "checkpoint path is not a directory: {}",
                 checkpoint.display()
             )));
@@ -171,7 +173,7 @@ fn convert_grok1_inner(options: ConvertOptions<'_>, emit_receipt: bool) -> Resul
         "receipt output",
     )?;
     if options.format != GROK1_ARTIFACT_FORMAT {
-        return Err(GrokOzempicError::ArtifactValidation(format!(
+        return Err(AiOzempicError::ArtifactValidation(format!(
             "unsupported Grok-1 artifact format: got {}, expected {}",
             options.format, GROK1_ARTIFACT_FORMAT
         )));
@@ -207,7 +209,7 @@ fn smoke_grok1_inner(options: SmokeOptions<'_>, emit_receipt: bool) -> Result<Ar
         "receipt output",
     )?;
     if options.block >= GROK1_BLOCK_COUNT as usize {
-        return Err(GrokOzempicError::ArtifactValidation(format!(
+        return Err(AiOzempicError::ArtifactValidation(format!(
             "smoke block {} is outside Grok-1 range 0..{}",
             options.block, GROK1_BLOCK_COUNT
         )));
@@ -251,7 +253,7 @@ pub fn validate_grok1_artifact(
 
     let index_bytes = fs::read(artifact_index)?;
     let index: ArtifactIndex = serde_json::from_slice(&index_bytes).map_err(|e| {
-        GrokOzempicError::ArtifactValidation(format!(
+        AiOzempicError::ArtifactValidation(format!(
             "failed to parse artifact index {}: {e}",
             artifact_index.display()
         ))
@@ -288,7 +290,7 @@ pub fn validate_grok1_artifact(
                 first.category, first.message
             ));
         }
-        return Err(GrokOzempicError::ArtifactValidation(message));
+        return Err(AiOzempicError::ArtifactValidation(message));
     }
     Ok(report)
 }
@@ -296,7 +298,7 @@ pub fn validate_grok1_artifact(
 fn reject_manifest_alias(manifest: &Path, output: &Path, description: &str) -> Result<()> {
     match output.canonicalize() {
         Ok(path) if path == manifest.canonicalize()? => {
-            Err(GrokOzempicError::ArtifactValidation(format!(
+            Err(AiOzempicError::ArtifactValidation(format!(
                 "input manifest aliases the {description}: {}",
                 output.display()
             )))
@@ -309,7 +311,7 @@ fn reject_manifest_alias(manifest: &Path, output: &Path, description: &str) -> R
 
 fn validate_grok1_manifest_identity(manifest: &DissectManifest) -> Result<()> {
     if manifest.model.family != "grok-1" {
-        return Err(GrokOzempicError::ArtifactValidation(format!(
+        return Err(AiOzempicError::ArtifactValidation(format!(
             "expected manifest model.family grok-1, got {}",
             manifest.model.family
         )));
@@ -323,7 +325,7 @@ fn validate_checkpoint_checksums(checkpoint: &Path) -> Result<()> {
         return Ok(());
     }
     let checkpoint_root = checkpoint.canonicalize().map_err(|e| {
-        GrokOzempicError::ArtifactValidation(format!(
+        AiOzempicError::ArtifactValidation(format!(
             "failed to canonicalize checkpoint root {}: {e}",
             checkpoint.display()
         ))
@@ -332,26 +334,26 @@ fn validate_checkpoint_checksums(checkpoint: &Path) -> Result<()> {
     for (relative, expected) in map {
         let path = resolve_checkpoint_checksum_entry_path(checkpoint, &relative)?;
         let canonical_path = path.canonicalize().map_err(|e| {
-            GrokOzempicError::ArtifactValidation(format!(
+            AiOzempicError::ArtifactValidation(format!(
                 "failed to canonicalize checksum entry {}: {e}",
                 path.display()
             ))
         })?;
         if !canonical_path.starts_with(&checkpoint_root) {
-            return Err(GrokOzempicError::ArtifactValidation(format!(
+            return Err(AiOzempicError::ArtifactValidation(format!(
                 "checksum entry resolves outside checkpoint root: {}",
                 path.display()
             )));
         }
         if !canonical_path.is_file() {
-            return Err(GrokOzempicError::ArtifactValidation(format!(
+            return Err(AiOzempicError::ArtifactValidation(format!(
                 "checksum entry references missing file: {}",
                 path.display()
             )));
         }
         let actual = sha256_file(&canonical_path)?;
         if normalize_checksum(&expected) != actual {
-            return Err(GrokOzempicError::ArtifactValidation(format!(
+            return Err(AiOzempicError::ArtifactValidation(format!(
                 "checksum mismatch for {}: expected {}, got sha256:{}",
                 path.display(),
                 expected,
@@ -365,7 +367,7 @@ fn validate_checkpoint_checksums(checkpoint: &Path) -> Result<()> {
 fn load_checksums_file(path: &Path) -> Result<BTreeMap<String, String>> {
     let bytes = fs::read(path)?;
     serde_json::from_slice(&bytes).map_err(|e| {
-        GrokOzempicError::ArtifactValidation(format!(
+        AiOzempicError::ArtifactValidation(format!(
             "failed to parse checksum map {}: {e}",
             path.display()
         ))
@@ -455,7 +457,7 @@ fn resolve_checkpoint_checksum_entry_path(checkpoint: &Path, relative: &str) -> 
             .components()
             .any(|component| matches!(component, Component::ParentDir | Component::Prefix(_)))
     {
-        return Err(GrokOzempicError::ArtifactValidation(format!(
+        return Err(AiOzempicError::ArtifactValidation(format!(
             "illegal path traversal or absolute path in checksum relative path: {relative}"
         )));
     }
@@ -705,7 +707,7 @@ fn build_index(
         .filter(|entry| entry.kind == "router")
         .count();
     ArtifactIndex {
-        schema: "grok-ozempic.artifact_index".to_string(),
+        schema: ARTIFACT_INDEX_SCHEMA.to_string(),
         schema_version: 1,
         format: format.to_string(),
         model_family: "grok-1".to_string(),
@@ -725,7 +727,7 @@ fn validate_full_expected_entries(
     require_norm_protection: bool,
 ) -> Result<()> {
     if entries.len() != GROK1_TENSOR_TOTAL {
-        return Err(GrokOzempicError::ArtifactValidation(format!(
+        return Err(AiOzempicError::ArtifactValidation(format!(
             "expected {} tensors before writing final success, got {}",
             GROK1_TENSOR_TOTAL,
             entries.len()
@@ -742,7 +744,7 @@ fn validate_full_expected_entries(
         None,
     );
     if report.status != "PASS" {
-        return Err(GrokOzempicError::ArtifactValidation(format!(
+        return Err(AiOzempicError::ArtifactValidation(format!(
             "planned full artifact failed internal validation: {:?}",
             report.failures
         )));
@@ -817,7 +819,7 @@ fn validate_smoke_entries(
         counts.record(entry);
     }
     if counts.tensors != GROK1_BLOCK_TENSORS {
-        return Err(GrokOzempicError::ArtifactValidation(format!(
+        return Err(AiOzempicError::ArtifactValidation(format!(
             "smoke block_{block:03} tensor count mismatch: expected {}, got {}",
             GROK1_BLOCK_TENSORS, counts.tensors
         )));
@@ -827,7 +829,7 @@ fn validate_smoke_entries(
             .iter()
             .any(|entry| entry.source_tensor_name == "embedding.slot_00.token_embedding")
     {
-        return Err(GrokOzempicError::ArtifactValidation(
+        return Err(AiOzempicError::ArtifactValidation(
             "smoke run requested embedding but it is absent from smoke index".to_string(),
         ));
     }
@@ -836,19 +838,19 @@ fn validate_smoke_entries(
             .iter()
             .any(|entry| entry.source_tensor_name == "final_norm.slot_00.final_norm")
     {
-        return Err(GrokOzempicError::ArtifactValidation(
+        return Err(AiOzempicError::ArtifactValidation(
             "smoke run requested final norm but it is absent from smoke index".to_string(),
         ));
     }
     let router_count = counts.routers;
     if router_count != 1 {
-        return Err(GrokOzempicError::ArtifactValidation(format!(
+        return Err(AiOzempicError::ArtifactValidation(format!(
             "smoke block_{block:03} router count mismatch: expected 1, got {router_count}"
         )));
     }
     let expert_families = counts.expert_families;
     if expert_families != GROK1_EXPERT_FAMILIES_PER_BLOCK {
-        return Err(GrokOzempicError::ArtifactValidation(format!(
+        return Err(AiOzempicError::ArtifactValidation(format!(
             "smoke block_{block:03} expert family count mismatch: expected {}, got {}",
             GROK1_EXPERT_FAMILIES_PER_BLOCK, expert_families
         )));
@@ -896,12 +898,12 @@ fn build_validation_report(
         ));
     }
 
-    if index.schema != "grok-ozempic.artifact_index" {
+    if index.schema != ARTIFACT_INDEX_SCHEMA {
         failures.push(failure(
             "schema_mismatch",
             None,
             format!(
-                "artifact index schema must be grok-ozempic.artifact_index, got {}",
+                "artifact index schema must be {ARTIFACT_INDEX_SCHEMA}, got {}",
                 index.schema
             ),
         ));
@@ -1443,7 +1445,7 @@ fn recognize_previous_summary(
         None => existing == incoming_summary.as_bytes(),
     };
     if !matches_summary && !receipt::records_file(receipt_path, path)? {
-        return Err(GrokOzempicError::ArtifactValidation(format!(
+        return Err(AiOzempicError::ArtifactValidation(format!(
             "existing file does not match the previous generated summary: {}; restore {} or use another output directory",
             path.display(),
             index_path.display()
@@ -1457,7 +1459,7 @@ fn read_previous_index(path: &Path) -> Result<Option<ArtifactIndex>> {
         Ok(metadata) if metadata.file_type().is_file() => {
             Ok(serde_json::from_slice(&fs::read(path)?).ok())
         }
-        Ok(_) => Err(GrokOzempicError::ArtifactValidation(format!(
+        Ok(_) => Err(AiOzempicError::ArtifactValidation(format!(
             "previous index is not a regular file: {}",
             path.display()
         ))),
@@ -1478,7 +1480,7 @@ fn finish_metadata_outputs(
         let meta = ARTIFACT_META_FILE;
         let meta_path = output_root.join(meta);
         fs::write(&meta_path, artifact_meta(index)).map_err(|error| {
-            GrokOzempicError::ArtifactValidation(format!(
+            AiOzempicError::ArtifactValidation(format!(
                 "could not write metadata {}: {error}",
                 meta_path.display()
             ))
@@ -1496,7 +1498,7 @@ fn finish_metadata_outputs(
             .and_then(|receipt| receipt::publish(&path, &receipt, permissions.receipt));
         if let Err(error) = result {
             fs::remove_file(output_root.join(summary_path)).map_err(|cleanup| {
-                GrokOzempicError::ArtifactValidation(format!(
+                AiOzempicError::ArtifactValidation(format!(
                     "{error}; failed to remove incomplete run summary: {cleanup}"
                 ))
             })?;
@@ -1546,14 +1548,14 @@ fn expected_full_entry_map() -> Result<BTreeMap<String, ArtifactIndexEntry>> {
 
 fn write_json<T: Serialize + ?Sized>(path: PathBuf, value: &T) -> Result<()> {
     let body = serde_json::to_string_pretty(value).map_err(|e| {
-        GrokOzempicError::ArtifactValidation(format!("failed to serialize {}: {e}", path.display()))
+        AiOzempicError::ArtifactValidation(format!("failed to serialize {}: {e}", path.display()))
     })?;
     fs::write(path, format!("{body}\n"))?;
     Ok(())
 }
 
 fn artifact_meta(index: &ArtifactIndex) -> String {
-    let mut body = String::from("# grok-ozempic metadata-only artifact\n");
+    let mut body = String::from("# ai-ozempic metadata-only artifact\n");
     for entry in &index.entries {
         body.push_str(&format!(
             "{}\t{}\t{}\t{}\n",
@@ -1931,7 +1933,7 @@ mod tests {
         let checkpoint = dir.join("ckpt");
         fs::create_dir_all(&checkpoint).expect("checkpoint dir");
         let payload = checkpoint.join("payload.bin");
-        fs::write(&payload, b"grok-ozempic").expect("payload write");
+        fs::write(&payload, b"ai-ozempic").expect("payload write");
         let digest = sha256_file(&payload).expect("digest");
         fs::write(
             checkpoint.join("checksums.json"),
@@ -1955,7 +1957,7 @@ mod tests {
         fs::create_dir_all(&checkpoint).expect("checkpoint dir");
         fs::create_dir_all(&outside).expect("outside dir");
         let target = outside.join("payload.bin");
-        fs::write(&target, b"grok-ozempic").expect("payload write");
+        fs::write(&target, b"ai-ozempic").expect("payload write");
         symlink(&target, checkpoint.join("payload-link.bin")).expect("symlink");
         let digest = sha256_file(&target).expect("digest");
         fs::write(

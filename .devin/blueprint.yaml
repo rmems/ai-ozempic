@@ -1,5 +1,5 @@
 # https://docs.devin.ai/onboard-devin/environment-yaml
-# Repo-level environment for rmems/grok-ozempic (Rust + light Python for npy export).
+# Repo-level environment for rmems/ai-ozempic (Rust + light Python for npy export).
 # Commands run from the repo root.
 # Rust pin: 1.97.1 for Devin. CI uses dtolnay/rust-toolchain@stable (moving channel;
 # often 1.97.1 today, not a fixed pin in workflow YAML).

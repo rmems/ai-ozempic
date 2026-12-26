@@ -1,15 +1,15 @@
 # Architecture: kernel ownership boundary
 
-This document is the ownership map between `grok-ozempic` and
+This document is the ownership map between `ai-ozempic` and
 [`myelin-accelerator`](https://github.com/Limen-Neural/myelin-accelerator).
 The boundary landed in
-[PR #25](https://github.com/rmems/grok-ozempic/pull/25)
-([#21](https://github.com/rmems/grok-ozempic/issues/21)).
+[PR #25](https://github.com/rmems/ai-ozempic/pull/25)
+([#21](https://github.com/rmems/ai-ozempic/issues/21)).
 Docs that walk a new reader through it are tracked as
-[#20](https://github.com/rmems/grok-ozempic/issues/20) /
+[#20](https://github.com/rmems/ai-ozempic/issues/20) /
 [RM-64](https://linear.app/rpd-34/issue/RM-64).
 
-`grok-ozempic` is the **quantization and orchestration engine**, with Grok-1 as
+`ai-ozempic` is the **quantization and orchestration engine**, with Grok-1 as
 the reference `ModelProfile`; see [`adding-a-model.md`](./adding-a-model.md).
 It must not grow a duplicated CUDA kernel stack unless a kernel is truly
 family-specific. Kernel ownership lives in `myelin-accelerator` so that
@@ -63,15 +63,15 @@ CUDA as the backend for a GOZ1 pack. See
 
 | Area | Owner | Reason |
 |------|-------|--------|
-| Grok-1 checkpoint / shard handling | `grok-ozempic` | Grok-1 shard naming, safetensors / NPY layout |
-| Tensor inventory and mapping | `grok-ozempic` | `ModelInventory` plus per-family profiles |
-| Router/expert-aware quantization planning | `grok-ozempic` | Manifest globs plus model-agnostic `DryRunPlanner` |
-| Per-expert quantization manifests | `grok-ozempic` | xai-dissect schema; additional accepted conventions are explicit |
-| Validation against xai-dissect artifacts | `grok-ozempic` | Grok-1 artifact contract |
-| Dry-run quantization reports | `grok-ozempic` | Orchestration concern; coverage works with any `ModelInventory` |
-| High-level experiment orchestration | `grok-ozempic` | Pipeline entry points |
-| GOZ1 binary container format | `grok-ozempic` | Grok-specific output format ([`goz1-format.md`](./goz1-format.md)) |
-| CPU `pack_trits` / `encode_trit` | `grok-ozempic` (`quantizer.rs`) | Current `LocalBackend` / stream path; same math, not CUDA |
+| Grok-1 checkpoint / shard handling | `ai-ozempic` | Grok-1 shard naming, safetensors / NPY layout |
+| Tensor inventory and mapping | `ai-ozempic` | `ModelInventory` plus per-family profiles |
+| Router/expert-aware quantization planning | `ai-ozempic` | Manifest globs plus model-agnostic `DryRunPlanner` |
+| Per-expert quantization manifests | `ai-ozempic` | xai-dissect schema; additional accepted conventions are explicit |
+| Validation against xai-dissect artifacts | `ai-ozempic` | Grok-1 artifact contract |
+| Dry-run quantization reports | `ai-ozempic` | Orchestration concern; coverage works with any `ModelInventory` |
+| High-level experiment orchestration | `ai-ozempic` | Pipeline entry points |
+| GOZ1 binary container format | `ai-ozempic` | Grok-specific output format ([`goz1-format.md`](./goz1-format.md)) |
+| CPU `pack_trits` / `encode_trit` | `ai-ozempic` (`quantizer.rs`) | Current `LocalBackend` / stream path; same math, not CUDA |
 | Host / CUDA bitpacking | **`myelin-accelerator`** | Reusable `bitpacking`; do not grow a second CUDA packer here |
 | Packed ternary GEMV / GEMM | `myelin-accelerator` | Generic CUDA kernel (myelin [#9](https://github.com/Limen-Neural/myelin-accelerator/issues/9)) |
 | SAAQ routing / reduction kernels | `myelin-accelerator` | Generic CUDA kernel |
@@ -83,11 +83,11 @@ CUDA as the backend for a GOZ1 pack. See
 ## Backend integration layer
 
 The `BackendKernel` trait in [`src/core/backend.rs`](../src/core/backend.rs)
-is the interface `grok-ozempic` will use for deployable kernel operations.
+is the interface `ai-ozempic` will use for deployable kernel operations.
 Both implementations are re-exported from the crate root.
 
 ```
-grok-ozempic (orchestration)
+ai-ozempic (orchestration)
     │
     ├── BackendKernel trait (src/core/backend.rs)
     │       │
@@ -114,7 +114,7 @@ The optional `myelin` feature enables the published `myelin-accelerator` 0.2.0
 crate with its default features disabled. `pack_ternary` then calls the
 CUDA-free `bitpacking::pack_ternary_bytes` host API. Quantization, passthrough,
 and the CUDA GEMV/GEMM adapter still return
-`GrokOzempicError::BackendNotAvailable`; enabling `myelin` does not enable
+`AiOzempicError::BackendNotAvailable`; enabling `myelin` does not enable
 myelin's `cuda` or `bench` features. The separate opt-in `cuda` feature includes
 `myelin` and forwards `myelin-accelerator/cuda`; it remains outside CPU CI. The
 dependency is
@@ -123,7 +123,7 @@ dependency is
 as `bitpacking`. Device ternary matmul landed under myelin
 [#9](https://github.com/Limen-Neural/myelin-accelerator/issues/9). The full
 GOZ1 adapter and RTX 5080 validation remain tracked in
-[grok-ozempic #50](https://github.com/rmems/grok-ozempic/issues/50). Until that
+[ai-ozempic #50](https://github.com/rmems/ai-ozempic/issues/50). Until that
 work lands, `quantize-goz1` stays on its existing CPU path.
 
 ---
@@ -166,7 +166,7 @@ kernel. Convert and quantize map onto real trait methods.
 
 Wrap vs re-quantize is decided from inventory dtype, never from a glob
 substring. Mixed dtypes on one matcher fail closed
-(`GrokOzempicError::MixedInventoryDtype`).
+(`AiOzempicError::MixedInventoryDtype`).
 
 ---
 
@@ -215,7 +215,7 @@ measured reports, not in this crate's default `just ci` path.
 
 - [x] Repo documentation clearly states that CUDA kernel ownership lives in
       `myelin-accelerator`.
-- [x] `grok-ozempic` has a backend integration plan (`BackendKernel` trait +
+- [x] `ai-ozempic` has a backend integration plan (`BackendKernel` trait +
       dry-run planner).
 - [x] Any local CUDA code is justified as Grok-specific glue, not reusable
       kernel infrastructure.

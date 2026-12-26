@@ -1,4 +1,4 @@
-# Verified first quantization target for `grok-ozempic`
+# Verified first quantization target for `ai-ozempic`
 
 This document records the observed contract for the first real Grok-1 weight
 experiment. It replaces the pre-implementation plan from GitHub #14 / Linear

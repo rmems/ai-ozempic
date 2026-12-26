@@ -1,6 +1,6 @@
 # GOZ1 container format
 
-`GOZ1` is grok-ozempic's packed-checkpoint container (**not** GGUF). Little-endian
+`GOZ1` is ai-ozempic's packed-checkpoint container (**not** GGUF). Little-endian
 throughout. The authoritative implementation is `src/core/weight_pack.rs`
 (writer) and `src/core/weight_pack_read.rs` (reader/verifier); the stdlib parser
 in `scripts/goz1_trit_histogram.py` mirrors them and must be kept in step.

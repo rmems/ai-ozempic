@@ -74,7 +74,7 @@ Also set on create (do not leave for a follow-up turn):
 |-------|------------------------|
 | `assignees` | `rmems` (owner) unless user names someone else |
 | `milestone` | Active path → `2` (`Spiking-sparse multi-tensor GOZ1`); GPU consumer → `3` (`MyelinBackend RTX 5080`); long-horizon → `4` (`Backlog / later`) |
-| `labels` | Match siblings (`repo:grok-ozempic`, `GOZ1`/`SAAQ`/`quantization`/`experiment`/`fable-sprint` as applicable) |
+| `labels` | Match siblings (`GOZ1`/`SAAQ`/`quantization`/`experiment`/`fable-sprint` as applicable) |
 
 Non-Grok agents use their own product line (e.g. `Claude Code: Fable 5`) — never omit agent attribution.
 
