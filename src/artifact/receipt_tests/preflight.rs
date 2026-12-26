@@ -193,3 +193,52 @@ fn portable_artifact_receipt_rejects_wrong_recorded_size() {
             .contains("receipt mismatch for payload.json")
     );
 }
+
+#[cfg(windows)]
+#[test]
+fn portable_artifact_receipt_preserves_outputs_when_windows_sharing_blocks_rerun() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = write_manifest(dir.path());
+    let smoke = || {
+        smoke_grok1_with_receipt(SmokeOptions {
+            checkpoint: None,
+            manifest: &manifest,
+            output_root: dir.path(),
+            block: 0,
+            include_embedding: false,
+            include_final_norm: false,
+            dry_run: true,
+        })
+    };
+    smoke().unwrap();
+    let summary = dir.path().join("smoke.summary.md");
+    let saved = fs::read(&summary).unwrap();
+    for (name, share, expected) in [
+        (
+            "smoke.summary.md",
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            "cannot replace output",
+        ),
+        (
+            "smoke.index.json",
+            FILE_SHARE_READ | FILE_SHARE_DELETE,
+            "cannot open receipt output for writing",
+        ),
+    ] {
+        let handle = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(share)
+            .open(dir.path().join(name))
+            .unwrap();
+        let error = smoke().expect_err("refuse an output with conflicting Windows sharing");
+        assert!(error.to_string().contains(expected), "{error}");
+        drop(handle);
+        assert_eq!(fs::read(&summary).unwrap(), saved);
+        verify_artifact_receipt(&dir.path().join("smoke.receipt.json")).unwrap();
+    }
+}
