@@ -4,49 +4,62 @@ use super::*;
 fn portable_artifact_receipt_guards_shared_metadata_in_both_directions() {
     let dir = tempfile::tempdir().unwrap();
     let manifest = write_manifest(dir.path());
-    let smoke = || SmokeOptions {
+    let smoke = |dry_run| SmokeOptions {
         checkpoint: None,
         manifest: &manifest,
         output_root: dir.path(),
         block: 0,
         include_embedding: false,
         include_final_norm: false,
-        dry_run: false,
+        dry_run,
     };
-    let convert = || ConvertOptions {
+    let convert = |dry_run| ConvertOptions {
         checkpoint: None,
         manifest: &manifest,
         output_root: dir.path(),
         format: GROK1_ARTIFACT_FORMAT,
         protect_routers: true,
         protect_norms: true,
-        dry_run: false,
+        dry_run,
     };
 
-    smoke_grok1_with_receipt(smoke()).unwrap();
     let smoke_receipt = dir.path().join("smoke.receipt.json");
-    for run in [convert_grok1, convert_grok1_with_receipt] {
-        let error = run(convert()).expect_err("conversion would overwrite smoke metadata");
-        assert!(
-            error
-                .to_string()
-                .contains("writing shared metadata would invalidate")
-        );
-        verify_artifact_receipt(&smoke_receipt).unwrap();
-    }
-    fs::remove_file(smoke_receipt).unwrap();
-
-    convert_grok1_with_receipt(convert()).unwrap();
     let conversion_receipt = dir.path().join("artifact.receipt.json");
-    for run in [smoke_grok1, smoke_grok1_with_receipt] {
-        let error = run(smoke()).expect_err("smoke would overwrite conversion metadata");
+    let smoke_summary = dir.path().join("smoke.summary.md");
+    let conversion_summary = dir.path().join("conversion.summary.md");
+
+    convert_grok1_with_receipt(convert(true)).unwrap();
+    smoke_grok1_with_receipt(smoke(false)).unwrap();
+    let saved = fs::read(&conversion_summary).unwrap();
+    for run in [convert_grok1, convert_grok1_with_receipt] {
+        let error = run(convert(false)).expect_err("conversion would overwrite smoke metadata");
         assert!(
             error
                 .to_string()
                 .contains("writing shared metadata would invalidate")
         );
-        verify_artifact_receipt(&conversion_receipt).unwrap();
+        assert_eq!(fs::read(&conversion_summary).unwrap(), saved);
+        verify_shared_receipts(&smoke_receipt, &conversion_receipt);
     }
+    smoke_grok1_with_receipt(smoke(true)).unwrap();
+
+    convert_grok1_with_receipt(convert(false)).unwrap();
+    let saved = fs::read(&smoke_summary).unwrap();
+    for run in [smoke_grok1, smoke_grok1_with_receipt] {
+        let error = run(smoke(false)).expect_err("smoke would overwrite conversion metadata");
+        assert!(
+            error
+                .to_string()
+                .contains("writing shared metadata would invalidate")
+        );
+        assert_eq!(fs::read(&smoke_summary).unwrap(), saved);
+        verify_shared_receipts(&smoke_receipt, &conversion_receipt);
+    }
+}
+
+fn verify_shared_receipts(smoke: &Path, conversion: &Path) {
+    verify_artifact_receipt(smoke).expect("preserve smoke receipt");
+    verify_artifact_receipt(conversion).expect("preserve conversion receipt");
 }
 
 #[test]
@@ -123,5 +136,38 @@ fn portable_artifact_receipt_preserves_prior_receipt_when_summary_is_readonly() 
     fs::set_permissions(&summary, original).unwrap();
     let error = result.expect_err("refuse a read-only summary");
     assert!(error.to_string().contains("is read-only"));
+    verify_artifact_receipt(&receipt).unwrap();
+}
+
+#[test]
+fn portable_artifact_receipt_preserves_outputs_when_index_is_readonly() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = write_manifest(dir.path());
+    let run = || {
+        smoke_grok1_with_receipt(SmokeOptions {
+            checkpoint: None,
+            manifest: &manifest,
+            output_root: dir.path(),
+            block: 0,
+            include_embedding: false,
+            include_final_norm: false,
+            dry_run: true,
+        })
+    };
+    run().unwrap();
+    let receipt = dir.path().join("smoke.receipt.json");
+    let index = dir.path().join("smoke.index.json");
+    let summary = dir.path().join("smoke.summary.md");
+    let saved = fs::read(&summary).unwrap();
+    let original = fs::metadata(&index).unwrap().permissions();
+    let mut readonly = original.clone();
+    readonly.set_readonly(true);
+    fs::set_permissions(&index, readonly).unwrap();
+    let result = run();
+    fs::set_permissions(&index, original).unwrap();
+
+    let error = result.expect_err("refuse a read-only metadata index");
+    assert!(error.to_string().contains("is read-only"));
+    assert_eq!(fs::read(&summary).unwrap(), saved);
     verify_artifact_receipt(&receipt).unwrap();
 }

@@ -361,7 +361,7 @@ mod tests {
         assert!(same_file_identity(&a, &a));
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn hard_link_alias_detected() {
         let dir = tempfile_dir();
