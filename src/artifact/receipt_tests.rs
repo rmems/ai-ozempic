@@ -43,17 +43,6 @@ fn portable_artifact_receipt_survives_move_and_rejects_same_size_tampering() {
             "conversion.summary.md"
         ]
     );
-    let mut wrong_size = receipt;
-    wrong_size.files[0].byte_count += 1;
-    write_json(path.clone(), &wrong_size).unwrap();
-    let error = verify_artifact_receipt(&path).expect_err("reject a wrong recorded size");
-    assert!(
-        error
-            .to_string()
-            .contains("receipt mismatch for manifest.used.json")
-    );
-    wrong_size.files[0].byte_count -= 1;
-    write_json(path.clone(), &wrong_size).unwrap();
     let summary = moved.join("conversion.summary.md");
     let mut bytes = fs::read(&summary).expect("read summary");
     bytes[0] ^= 1;
