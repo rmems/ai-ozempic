@@ -1,30 +1,5 @@
+use super::planning::push_plan_fingerprint_failures;
 use super::*;
-
-fn push_plan_fingerprint_failures(
-    failures: &mut Vec<FailureRecord>,
-    tensor: &str,
-    actual: &str,
-    expected: &str,
-    context: &str,
-) {
-    if has_content_digest_prefix(actual) || has_content_digest_prefix(expected) {
-        failures.push(failure(
-            "plan_fingerprint_kind_mismatch",
-            Some(tensor.to_string()),
-            format!(
-                "{context}: plan_fingerprint is a name/length/policy fingerprint, not a payload digest; refuse sha256: prefix (expected {expected}, got {actual})"
-            ),
-        ));
-        return;
-    }
-    if !actual.eq_ignore_ascii_case(expected) {
-        failures.push(failure(
-            "plan_fingerprint_mismatch",
-            Some(tensor.to_string()),
-            format!("{context}: expected plan fingerprint {expected}, got {actual}"),
-        ));
-    }
-}
 
 pub(super) fn build_validation_report(
     index: &ArtifactIndex,
@@ -506,7 +481,11 @@ pub(super) fn build_validation_report(
     }
 }
 
-fn failure(category: &str, tensor: Option<String>, message: impl Into<String>) -> FailureRecord {
+pub(super) fn failure(
+    category: &str,
+    tensor: Option<String>,
+    message: impl Into<String>,
+) -> FailureRecord {
     FailureRecord {
         category: category.to_string(),
         tensor,

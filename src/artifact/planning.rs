@@ -1,3 +1,4 @@
+use super::validation::failure;
 use super::*;
 
 #[derive(Clone, Copy)]
@@ -350,4 +351,30 @@ pub(super) fn expected_full_entry_map() -> Result<BTreeMap<String, ArtifactIndex
         .into_iter()
         .map(|entry| (entry.source_tensor_name.clone(), entry))
         .collect())
+}
+
+pub(super) fn push_plan_fingerprint_failures(
+    failures: &mut Vec<FailureRecord>,
+    tensor: &str,
+    actual: &str,
+    expected: &str,
+    context: &str,
+) {
+    if has_content_digest_prefix(actual) || has_content_digest_prefix(expected) {
+        failures.push(failure(
+            "plan_fingerprint_kind_mismatch",
+            Some(tensor.to_string()),
+            format!(
+                "{context}: plan_fingerprint is a name/length/policy fingerprint, not a payload digest; refuse sha256: prefix (expected {expected}, got {actual})"
+            ),
+        ));
+        return;
+    }
+    if !actual.eq_ignore_ascii_case(expected) {
+        failures.push(failure(
+            "plan_fingerprint_mismatch",
+            Some(tensor.to_string()),
+            format!("{context}: expected plan fingerprint {expected}, got {actual}"),
+        ));
+    }
 }
