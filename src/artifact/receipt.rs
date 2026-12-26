@@ -116,6 +116,22 @@ pub(super) fn check_write_destination(path: &Path, metadata: &fs::Metadata) -> R
             path.display()
         )));
     }
+    if metadata.permissions().readonly() {
+        return Err(invalid(format!(
+            "receipt output is read-only: {}",
+            path.display()
+        )));
+    }
+    // Check permissions without truncating the existing file.
+    fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .map_err(|error| {
+            invalid(format!(
+                "cannot open receipt output for writing {}: {error}",
+                path.display()
+            ))
+        })?;
     Ok(())
 }
 
@@ -233,10 +249,10 @@ fn recognize_emitter_receipt(path: &Path, summary: &Path, emitted: &[&str]) -> R
         .map(|file| file.path.as_str())
         .collect();
     if actual != expected || actual.len() != receipt.files.len() {
-        return Err(invalid(format!(
-            "receipt {} does not match the expected files for this command.              Use another output directory or restore the previous receipt.",
-            path.display()
-        )));
+        return Err(invalid_receipt(
+            path,
+            "file inventory does not match the expected files for this command",
+        ));
     }
     Ok(())
 }
