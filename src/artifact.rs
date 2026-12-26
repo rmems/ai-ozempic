@@ -1304,14 +1304,17 @@ fn preflight_receipted_writes(
     }
     let shared_metadata = (!dry_run).then_some(ARTIFACT_META_FILE);
     for name in files.iter().copied().chain(shared_metadata) {
-        let path = output_root.join(name);
-        match fs::symlink_metadata(&path) {
-            Ok(metadata) => receipt::check_write_destination(&path, &metadata)?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
-        }
+        preflight_existing_destination(&output_root.join(name))?;
     }
     Ok(())
+}
+
+fn preflight_existing_destination(path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => receipt::check_write_destination(path, &metadata),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn write_conversion_outputs(
