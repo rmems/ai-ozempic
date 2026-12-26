@@ -32,11 +32,9 @@ fn portable_artifact_receipt_guards_shared_metadata_in_both_directions() {
     smoke_grok1_with_receipt(smoke(false)).unwrap();
     let saved = fs::read(&conversion_summary).unwrap();
     for run in [convert_grok1, convert_grok1_with_receipt] {
-        let error = run(convert(false)).expect_err("conversion would overwrite smoke metadata");
-        assert!(
-            error
-                .to_string()
-                .contains("writing shared metadata would invalidate")
+        assert_shared_metadata_rejected(
+            run(convert(false)),
+            "conversion would overwrite smoke metadata",
         );
         assert_eq!(fs::read(&conversion_summary).unwrap(), saved);
         verify_shared_receipts(&smoke_receipt, &conversion_receipt);
@@ -46,15 +44,21 @@ fn portable_artifact_receipt_guards_shared_metadata_in_both_directions() {
     convert_grok1_with_receipt(convert(false)).unwrap();
     let saved = fs::read(&smoke_summary).unwrap();
     for run in [smoke_grok1, smoke_grok1_with_receipt] {
-        let error = run(smoke(false)).expect_err("smoke would overwrite conversion metadata");
-        assert!(
-            error
-                .to_string()
-                .contains("writing shared metadata would invalidate")
+        assert_shared_metadata_rejected(
+            run(smoke(false)),
+            "smoke would overwrite conversion metadata",
         );
         assert_eq!(fs::read(&smoke_summary).unwrap(), saved);
         verify_shared_receipts(&smoke_receipt, &conversion_receipt);
     }
+}
+
+fn assert_shared_metadata_rejected(result: Result<ArtifactIndex>, context: &str) {
+    let error = result.expect_err(context).to_string();
+    assert!(
+        error.contains("writing shared metadata would invalidate"),
+        "{error}"
+    );
 }
 
 fn verify_shared_receipts(smoke: &Path, conversion: &Path) {
@@ -170,4 +174,22 @@ fn portable_artifact_receipt_preserves_outputs_when_index_is_readonly() {
     assert!(error.to_string().contains("is read-only"));
     assert_eq!(fs::read(&summary).unwrap(), saved);
     verify_artifact_receipt(&receipt).unwrap();
+}
+
+#[test]
+fn portable_artifact_receipt_rejects_wrong_recorded_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let payload = root.join("payload.json");
+    let path = root.join("smoke.receipt.json");
+    fs::write(&payload, b"{}").unwrap();
+    let mut receipt = receipt::build(root, true, &["payload.json"]).unwrap();
+    receipt.files[0].byte_count += 1;
+    write_json(path.clone(), &receipt).unwrap();
+    let error = verify_artifact_receipt(&path).expect_err("reject a wrong recorded size");
+    assert!(
+        error
+            .to_string()
+            .contains("receipt mismatch for payload.json")
+    );
 }
