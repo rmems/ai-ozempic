@@ -165,6 +165,9 @@ fn check_replacement_access(path: &Path, metadata: &fs::Metadata) -> Result<()> 
 
 #[cfg(windows)]
 fn check_replacement_access(path: &Path, metadata: &fs::Metadata) -> Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::DELETE;
+
     if metadata.permissions().readonly() {
         return Err(invalid(format!("output is read-only: {}", path.display())));
     }
@@ -175,6 +178,12 @@ fn check_replacement_access(path: &Path, metadata: &fs::Metadata) -> Result<()> 
             path.display()
         )));
     }
+    // A reader may share reads and writes while blocking deletion.
+    // Probe both receipt and summary before invalidating either one.
+    fs::OpenOptions::new()
+        .access_mode(DELETE)
+        .open(path)
+        .map_err(|error| invalid(format!("cannot replace output {}: {error}", path.display())))?;
     Ok(())
 }
 
