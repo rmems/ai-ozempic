@@ -205,7 +205,7 @@ fn path_to_utf8_string(path: &Path, flag: &str) -> anyhow::Result<String> {
         .map(str::to_string)
 }
 
-/// Match `resolve_manifest()`: only nonempty UTF-8 env paths count.
+/// Match `resolve_manifest()` by accepting nonempty native paths from the environment.
 ///
 /// Precedence when `--manifest` is omitted: env → embedded (if requested) → legacy heuristic.
 fn note_manifest_policy(no_explicit_manifest: bool, use_embedded_baseline: bool) {
