@@ -1310,13 +1310,7 @@ fn preflight_receipted_writes(output_root: &Path, dry_run: bool, files: &[&str])
     for name in files.iter().copied().chain(shared_metadata) {
         let path = output_root.join(name);
         match fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.file_type().is_symlink() => {
-                return Err(GrokOzempicError::ArtifactValidation(format!(
-                    "receipt output destination is a symlink: {}",
-                    path.display()
-                )));
-            }
-            Ok(_) => {}
+            Ok(metadata) => receipt::check_write_destination(&path, &metadata)?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
         }
@@ -1348,6 +1342,7 @@ fn write_conversion_outputs(
         &receipt_path,
         &output_root.join(summary),
         &index_file,
+        &emitted,
         |path| {
             recognize_previous_summary(
                 path,
@@ -1398,6 +1393,7 @@ fn write_smoke_outputs(
         &receipt_path,
         &output_root.join(summary),
         &index_file,
+        &emitted,
         |path| {
             recognize_previous_summary(
                 path,
