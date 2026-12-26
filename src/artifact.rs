@@ -170,6 +170,7 @@ fn convert_grok1_inner(options: ConvertOptions<'_>, emit_receipt: bool) -> Resul
     reject_manifest_alias(
         options.manifest,
         &options.output_root.join("artifact.receipt.json"),
+        "receipt output",
     )?;
     if options.format != GROK1_ARTIFACT_FORMAT {
         return Err(AiOzempicError::ArtifactValidation(format!(
@@ -205,6 +206,7 @@ fn smoke_grok1_inner(options: SmokeOptions<'_>, emit_receipt: bool) -> Result<Ar
     reject_manifest_alias(
         options.manifest,
         &options.output_root.join("smoke.receipt.json"),
+        "receipt output",
     )?;
     if options.block >= GROK1_BLOCK_COUNT as usize {
         return Err(AiOzempicError::ArtifactValidation(format!(
@@ -293,12 +295,12 @@ pub fn validate_grok1_artifact(
     Ok(report)
 }
 
-fn reject_manifest_alias(manifest: &Path, receipt_path: &Path) -> Result<()> {
-    match receipt_path.canonicalize() {
+fn reject_manifest_alias(manifest: &Path, output: &Path, description: &str) -> Result<()> {
+    match output.canonicalize() {
         Ok(path) if path == manifest.canonicalize()? => {
             Err(AiOzempicError::ArtifactValidation(format!(
-                "input manifest aliases the receipt output: {}",
-                receipt_path.display()
+                "input manifest aliases the {description}: {}",
+                output.display()
             )))
         }
         Ok(_) => Ok(()),
@@ -1325,6 +1327,8 @@ fn write_conversion_outputs(
     receipt::guard_shared_metadata(index.dry_run, &output_root.join("smoke.receipt.json"))?;
     let receipt_path = output_root.join("artifact.receipt.json");
     let manifest = "manifest.used.json";
+    let manifest_copy = output_root.join(manifest);
+    reject_manifest_alias(manifest_path, &manifest_copy, "manifest copy")?;
     let index_path = "artifact.index.json";
     let warning_path = "warnings.json";
     let emitted = [manifest, index_path, PLAN_FINGERPRINTS_FILE, warning_path];
@@ -1354,7 +1358,7 @@ fn write_conversion_outputs(
         },
     )?;
 
-    fs::copy(manifest_path, output_root.join(manifest))?;
+    fs::copy(manifest_path, manifest_copy)?;
     write_json(index_file, index)?;
     write_json(
         output_root.join(PLAN_FINGERPRINTS_FILE),

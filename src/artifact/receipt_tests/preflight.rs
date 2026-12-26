@@ -242,3 +242,36 @@ fn portable_artifact_receipt_preserves_outputs_when_windows_sharing_blocks_rerun
         verify_artifact_receipt(&dir.path().join("smoke.receipt.json")).unwrap();
     }
 }
+
+#[test]
+fn portable_artifact_receipt_preserves_manifest_that_aliases_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = write_manifest(dir.path());
+    let convert = |manifest| ConvertOptions {
+        checkpoint: None,
+        manifest,
+        output_root: dir.path(),
+        format: GROK1_ARTIFACT_FORMAT,
+        protect_routers: true,
+        protect_norms: true,
+        dry_run: true,
+    };
+    convert_grok1_with_receipt(convert(&manifest)).unwrap();
+    let copy = dir.path().join("manifest.used.json");
+    let receipt = dir.path().join("artifact.receipt.json");
+    let original_copy = fs::read(&copy).unwrap();
+    let original_receipt = fs::read(&receipt).unwrap();
+
+    for run in [convert_grok1, convert_grok1_with_receipt] {
+        let error = run(convert(&copy)).expect_err("reject copying a manifest over itself");
+        assert!(
+            error
+                .to_string()
+                .contains("input manifest aliases the manifest copy"),
+            "{error}"
+        );
+        assert_eq!(fs::read(&copy).unwrap(), original_copy);
+        assert_eq!(fs::read(&receipt).unwrap(), original_receipt);
+        verify_artifact_receipt(&receipt).unwrap();
+    }
+}
