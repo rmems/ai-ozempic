@@ -82,8 +82,13 @@ fn validate_goz1_cli_paths(
 ) -> anyhow::Result<(String, String)> {
     require_input_dir(input_dir)?;
     optional_gif_ok(gif_threshold)?;
-    reject_output_path_collisions(input_dir, output, manifest)?;
-    utf8_io_paths(input_dir, output)
+    let paths = utf8_io_paths(input_dir, output);
+    // The library owns preflight. Preserve the more specific collision diagnostic
+    // for native paths that cannot be represented in QuantizationConfig.
+    if paths.is_err() {
+        reject_output_path_collisions(input_dir, output, manifest)?;
+    }
+    paths
 }
 
 /// Validate CLI paths/flags and build a [`QuantizationConfig`] for quantize-goz1.
