@@ -275,3 +275,87 @@ fn portable_artifact_receipt_preserves_manifest_that_aliases_copy() {
         verify_artifact_receipt(&receipt).unwrap();
     }
 }
+
+#[test]
+fn conversions_can_reuse_a_read_only_source_manifest() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = write_manifest(dir.path());
+    let original = fs::metadata(&manifest).unwrap().permissions();
+    let mut locked = original.clone();
+    locked.set_readonly(true);
+    fs::set_permissions(&manifest, locked).unwrap();
+    let options = || ConvertOptions {
+        checkpoint: None,
+        manifest: &manifest,
+        output_root: dir.path(),
+        format: GROK1_ARTIFACT_FORMAT,
+        protect_routers: true,
+        protect_norms: true,
+        dry_run: true,
+    };
+    let copy = dir.path().join("manifest.used.json");
+    let receipt_path = dir.path().join("artifact.receipt.json");
+    for _ in 0..2 {
+        convert_grok1_with_receipt(options()).unwrap();
+        verify_artifact_receipt(&receipt_path).unwrap();
+        assert!(!fs::metadata(&copy).unwrap().permissions().readonly());
+    }
+    convert_grok1(options()).unwrap();
+    assert_eq!(fs::read(&manifest).unwrap(), fs::read(copy).unwrap());
+    assert!(fs::metadata(&manifest).unwrap().permissions().readonly());
+    fs::set_permissions(manifest, original).unwrap();
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn plain_conversion_rejects_a_hard_link_to_the_input_manifest() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = write_manifest(dir.path());
+    let original = fs::read(&manifest).unwrap();
+    fs::hard_link(&manifest, dir.path().join("manifest.used.json")).unwrap();
+    let error = convert_grok1(ConvertOptions {
+        checkpoint: None,
+        manifest: &manifest,
+        output_root: dir.path(),
+        format: GROK1_ARTIFACT_FORMAT,
+        protect_routers: true,
+        protect_norms: true,
+        dry_run: true,
+    })
+    .expect_err("reject a hard-linked output before copying");
+    assert!(error.to_string().contains("hard links"), "{error}");
+    assert_eq!(fs::read(&manifest).unwrap(), original);
+    assert!(!dir.path().join("artifact.index.json").exists());
+}
+
+#[test]
+fn plain_smoke_rerun_preserves_a_read_only_summary_and_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = write_manifest(dir.path());
+    let smoke = |block| {
+        smoke_grok1(SmokeOptions {
+            checkpoint: None,
+            manifest: &manifest,
+            output_root: dir.path(),
+            block,
+            include_embedding: false,
+            include_final_norm: false,
+            dry_run: true,
+        })
+    };
+    smoke(0).unwrap();
+    let summary = dir.path().join("smoke.summary.md");
+    let index = dir.path().join("smoke.index.json");
+    let saved = fs::read(&summary).unwrap();
+    let saved_index = fs::read(&index).unwrap();
+    let original = fs::metadata(&summary).unwrap().permissions();
+    let mut locked = original.clone();
+    locked.set_readonly(true);
+    fs::set_permissions(&summary, locked).unwrap();
+    let result = smoke(1);
+    fs::set_permissions(&summary, original).unwrap();
+    let error = result.expect_err("reject replacing a protected summary");
+    assert!(error.to_string().contains("read-only"), "{error}");
+    assert_eq!(fs::read(summary).unwrap(), saved);
+    assert_eq!(fs::read(index).unwrap(), saved_index);
+}

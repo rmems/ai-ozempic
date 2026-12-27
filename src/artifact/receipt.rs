@@ -76,7 +76,7 @@ fn reject_acl(path: &Path, attribute: &str) -> Result<()> {
 }
 
 #[cfg(windows)]
-fn access_descriptor(file: &fs::File) -> std::io::Result<Vec<u32>> {
+pub(super) fn access_descriptor(file: &fs::File) -> std::io::Result<Vec<u32>> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Security::{
         DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION, GetKernelObjectSecurity,
@@ -152,6 +152,7 @@ fn check_replacement_access(path: &Path, metadata: &fs::Metadata) -> Result<()> 
     use std::os::unix::fs::MetadataExt;
     #[cfg(target_os = "linux")]
     reject_acl(path, "system.posix_acl_access")?;
+    check_write_destination(path, metadata)?;
     let probe = tempfile::NamedTempFile::new_in(path.parent().expect("output directory"))?;
     let new = probe.as_file().metadata()?;
     if (metadata.uid(), metadata.gid()) != (new.uid(), new.gid()) {
