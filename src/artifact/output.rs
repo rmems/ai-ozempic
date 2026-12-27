@@ -183,13 +183,6 @@ fn prepare_existing_copy(
     group: u32,
 ) -> Result<PreparedCopy> {
     use std::os::unix::fs::MetadataExt;
-    // A bind mount can expose the source under a second path with nlink == 1.
-    let input = source.metadata()?;
-    if (input.dev(), input.ino()) == (previous.dev(), previous.ino()) {
-        return Err(AiOzempicError::ArtifactValidation(
-            "input manifest aliases the manifest copy".into(),
-        ));
-    }
     let existing = previous.mode() & 0o777;
     let mut allowed = mode & existing;
     if previous.gid() != group {
@@ -228,7 +221,11 @@ fn check_destination(path: &Path, manifest: &Path, emit_receipt: bool) -> Result
                 "metadata output"
             };
             reject_manifest_alias(manifest, path, label)?;
-            receipt::check_write_destination(path, &metadata, emit_receipt)
+            receipt::check_write_destination(path, &metadata, emit_receipt)?;
+            // Linux file bind mounts can alias any source or sibling with nlink == 1.
+            #[cfg(target_os = "linux")]
+            receipt::reject_file_mount(path)?;
+            Ok(())
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error.into()),
