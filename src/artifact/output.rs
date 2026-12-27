@@ -60,9 +60,12 @@ impl Outputs {
         }
         files.extend([self.index, self.fingerprints, self.warnings]);
         let meta = (!dry_run).then_some(ARTIFACT_META_FILE);
-        for name in files.iter().copied().chain(meta) {
-            check_destination(&root.join(name), manifest, emit_receipt)?;
-        }
+        check_destinations(
+            root,
+            manifest,
+            emit_receipt,
+            files.iter().copied().chain(meta),
+        )?;
         Ok(files)
     }
 
@@ -236,7 +239,25 @@ fn stage_copy(mut source: fs::File, output: &Path, mode: u32, group: u32) -> Res
     Ok(PreparedCopy::Staged(file, output.to_path_buf()))
 }
 
-fn check_destination(path: &Path, manifest: &Path, emit_receipt: bool) -> Result<()> {
+fn check_destinations<'a>(
+    root: &Path,
+    manifest: &Path,
+    emit_receipt: bool,
+    names: impl Iterator<Item = &'a str>,
+) -> Result<()> {
+    let mut needs_creation = false;
+    for name in names {
+        needs_creation |= !check_destination(&root.join(name), manifest, emit_receipt)?;
+    }
+    if needs_creation {
+        // Plain in-place reruns can only reuse files in a nonwritable directory.
+        tempfile::NamedTempFile::new_in(root)?;
+    }
+    Ok(())
+}
+
+/// Validate an existing destination and report whether it already exists.
+fn check_destination(path: &Path, manifest: &Path, emit_receipt: bool) -> Result<bool> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => {
             let label = if path.ends_with(MANIFEST_COPY) {
@@ -248,9 +269,10 @@ fn check_destination(path: &Path, manifest: &Path, emit_receipt: bool) -> Result
             // Linux file bind mounts can alias any source or sibling with nlink == 1.
             #[cfg(target_os = "linux")]
             receipt::reject_file_mount(path)?;
-            reject_manifest_alias(manifest, path, label)
+            reject_manifest_alias(manifest, path, label)?;
+            Ok(true)
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error.into()),
     }
 }
