@@ -68,6 +68,37 @@ fn inactive_manifest_does_not_reserve_a_missing_output_or_lose_existing_data() {
     assert_eq!(std::fs::read(backup).unwrap(), b"saved");
 }
 
+#[test]
+fn explicit_manifest_preserves_both_environment_backups() {
+    let dir = tempfile::tempdir().unwrap();
+    for output in ["primary.json", "legacy.json"] {
+        let path = dir.path().join(output);
+        std::fs::write(&path, b"saved manifest").unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_ai-ozempic"))
+            .current_dir(dir.path())
+            .env("AI_OZEMPIC_MANIFEST", "primary.json")
+            .env("GROK_OZEMPIC_MANIFEST", "legacy.json")
+            .args([
+                "quantize-goz1",
+                "--input-dir",
+                ".",
+                "--manifest",
+                "explicit.json",
+                "--output",
+                output,
+            ])
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            error.contains("configured fallback manifest") && error.contains(output),
+            "{error}"
+        );
+        assert_eq!(std::fs::read(path).unwrap(), b"saved manifest");
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn non_utf8_primary_manifest_is_used_and_protected() {
