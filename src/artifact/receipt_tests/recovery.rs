@@ -253,3 +253,53 @@ fn failed_summary_removal_keeps_receipt_evidence() {
     receipt::clear_previous_output(previous, &receipt, root.path()).unwrap_err();
     assert_eq!(fs::read(receipt).unwrap(), b"evidence");
 }
+
+#[test]
+fn receipt_removal_failure_restores_the_verified_summary() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = write_manifest(dir.path());
+    smoke_grok1_with_receipt(SmokeOptions {
+        checkpoint: None,
+        manifest: &manifest,
+        output_root: dir.path(),
+        block: 0,
+        include_embedding: false,
+        include_final_norm: false,
+        dry_run: true,
+    })
+    .unwrap();
+    let summary = dir.path().join("smoke.summary.md");
+    let receipt = dir.path().join("smoke.receipt.json");
+    let before = fs::read(&summary).unwrap();
+    let previous = receipt::OutputPermissions {
+        receipt: Some(fs::metadata(&receipt).unwrap().permissions()),
+        summary: Some(fs::metadata(&summary).unwrap().permissions()),
+    };
+    // The second unlink must fail even for root.
+    receipt::clear_previous_output(previous, dir.path(), &summary).unwrap_err();
+    assert_eq!(fs::read(&summary).unwrap(), before);
+    verify_artifact_receipt(&receipt).unwrap();
+}
+
+#[test]
+fn missing_sidecars_require_creation_even_for_privileged_runners() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let manifest = write_manifest(root);
+    let index = root.join("smoke.index.json");
+    let summary = root.join("smoke.summary.md");
+    fs::write(&index, b"old index").unwrap();
+    fs::write(&summary, b"old summary").unwrap();
+    for missing in [ARTIFACT_META_FILE, "smoke.warnings.json"] {
+        let result = output::check_destinations(
+            root,
+            &manifest,
+            false,
+            ["smoke.index.json", missing].into_iter(),
+            |_| Err(std::io::ErrorKind::PermissionDenied.into()),
+        );
+        assert!(result.is_err());
+        assert_eq!(fs::read(&index).unwrap(), b"old index");
+        assert_eq!(fs::read(&summary).unwrap(), b"old summary");
+    }
+}

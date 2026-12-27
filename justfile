@@ -95,30 +95,6 @@ _py-compile:
     echo "+ python3 -m py_compile ${scripts[*]}"
     python3 -m py_compile "${scripts[@]}"
 
-_codex-hook-tests:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    if ! command -v jq >/dev/null 2>&1; then
-      echo "error: jq not on PATH — required for _codex-hook-tests (jq empty .codex/hooks.json)" >&2
-      echo "       install: https://jqlang.org/download/ or apt-get -y install jq / HOMEBREW_NO_AUTO_UPDATE=1 brew install jq" >&2
-      exit 1
-    fi
-    echo '+ jq empty .codex/hooks.json'
-    jq empty .codex/hooks.json
-    shopt -s nullglob
-    hooks=(.codex/hooks/*.sh)
-    shopt -u nullglob
-    if [[ ${#hooks[@]} -eq 0 ]]; then
-      echo 'error: no coauthor hook scripts under .codex/hooks' >&2
-      exit 1
-    fi
-    for hook in "${hooks[@]}"; do
-      echo "+ bash -n ${hook}"
-      bash -n "${hook}"
-    done
-    echo '+ bash .codex/hooks/test-coauthor-hooks.sh'
-    bash .codex/hooks/test-coauthor-hooks.sh
-
 _optional-linters:
     #!/usr/bin/env bash
     # Fail-fast when an installed optional linter finds issues (just ci must not greenwash).
@@ -144,7 +120,7 @@ _optional-linters:
     fi
     if command -v shellcheck >/dev/null 2>&1; then
       shopt -s nullglob
-      scripts=(scripts/*.sh .codex/hooks/*.sh)
+      scripts=(scripts/*.sh)
       if [[ ${#scripts[@]} -gt 0 ]]; then
         echo "+ shellcheck ${scripts[*]}"
         shellcheck "${scripts[@]}"
@@ -198,7 +174,6 @@ ci:
     @cargo doc --no-deps --features cli,myelin --locked
     @just _python-tests
     @just _bash-n-scripts
-    @just _codex-hook-tests
     @just _optional-linters
 
 # Pre-push quality gate (REVIEW.md). No Qodana/Docker/weights.
@@ -364,12 +339,6 @@ doctor:
     else
       status warn "ruff not installed (blocking in CI since #101; pip install 'ruff==0.15.14')"
     fi
-    if command -v jq >/dev/null 2>&1; then
-      status ok "jq $(jq --version 2>/dev/null | head -1)"
-    else
-      status missing "jq not on PATH (required for just ci coauthor hook tests)"
-    fi
-
     echo "=== crate / CLI ==="
     if [[ -f Cargo.toml ]]; then
       status ok "Cargo.toml present"

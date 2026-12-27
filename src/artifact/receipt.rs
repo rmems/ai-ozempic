@@ -295,17 +295,12 @@ pub(super) fn clear_previous_output(
     receipt_path: &Path,
     summary_path: &Path,
 ) -> Result<()> {
-    // The receipt may be the only remaining proof that the summary is ours.
-    // Keep that evidence until the summary has been removed.
-    for (path, permissions) in [
-        (summary_path, previous.summary),
-        (receipt_path, previous.receipt),
-    ] {
-        if permissions.is_some() {
-            fs::remove_file(path)?;
-        }
+    match (previous.summary, previous.receipt) {
+        (Some(_), Some(_)) => super::output::remove_pair(summary_path, receipt_path),
+        (Some(_), None) => Ok(fs::remove_file(summary_path)?),
+        (None, Some(_)) => Ok(fs::remove_file(receipt_path)?),
+        (None, None) => Ok(()),
     }
-    Ok(())
 }
 
 fn recognize_emitter_receipt(path: &Path, summary: &Path, emitted: &[&str]) -> Result<()> {
