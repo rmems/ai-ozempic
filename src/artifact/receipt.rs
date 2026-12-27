@@ -295,9 +295,11 @@ pub(super) fn clear_previous_output(
     receipt_path: &Path,
     summary_path: &Path,
 ) -> Result<()> {
+    // The receipt may be the only remaining proof that the summary is ours.
+    // Keep that evidence until the summary has been removed.
     for (path, permissions) in [
-        (receipt_path, previous.receipt),
         (summary_path, previous.summary),
+        (receipt_path, previous.receipt),
     ] {
         if permissions.is_some() {
             fs::remove_file(path)?;
