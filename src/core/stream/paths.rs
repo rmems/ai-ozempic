@@ -86,12 +86,51 @@ fn probe_names(
     left: &std::ffi::OsStr,
     right: &std::ffi::OsStr,
 ) -> std::io::Result<bool> {
-    // Preserve both complete leaf names, including at the component length limit.
-    let probe = tempfile::tempdir_in(root)?;
+    #[cfg(target_os = "linux")]
+    let handle = directory_handle(root, left.len().max(right.len()))?;
+    #[cfg(target_os = "linux")]
+    let root = handle.as_ref().map_or(root, |(_, path)| path.as_path());
+    let probe = private_probe(root)?;
     std::fs::File::create_new(probe.path().join(left))?;
     let matches = probe.path().join(right).try_exists()?;
     probe.close()?;
     Ok(matches)
+}
+
+#[cfg(target_os = "linux")]
+fn directory_handle(
+    root: &Path,
+    leaf_len: usize,
+) -> std::io::Result<Option<(std::os::fd::OwnedFd, PathBuf)>> {
+    use rustix::fs::{Mode, OFlags, open};
+    use std::os::fd::AsRawFd;
+    // Leave space for the temporary directory without extending a near-PATH_MAX path.
+    if root.as_os_str().len() + leaf_len + 32 < 4096 {
+        return Ok(None);
+    }
+    let fd = open(
+        root,
+        OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    let short = PathBuf::from(format!("/proc/self/fd/{}", fd.as_raw_fd()));
+    Ok(Some((fd, short)))
+}
+
+fn private_probe(root: &Path) -> std::io::Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let owner = std::fs::Permissions::from_mode(0o700);
+        builder.permissions(owner.clone());
+        let probe = builder.tempdir_in(root)?;
+        // Restore only the private probe's owner bits removed by umask.
+        std::fs::set_permissions(probe.path(), owner)?;
+        Ok(probe)
+    }
+    #[cfg(not(unix))]
+    builder.prefix(".probe").tempdir_in(root)
 }
 
 /// True when `a` and `b` name the same file identity (hard links included).
@@ -197,6 +236,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let left = dir.path().join("a".repeat(255));
         let right = dir.path().join("A".repeat(255));
+        if let Err(error) = fs::write(&left, b"sentinel") {
+            if error.raw_os_error() == Some(rustix::io::Errno::NAMETOOLONG.raw_os_error()) {
+                return;
+            }
+            panic!("cannot create long-name fixture: {error}");
+        }
+        fs::remove_file(&left).unwrap();
         let reserved = same_file_identity(&left, &right).unwrap();
         fs::write(&left, b"sentinel").unwrap();
         assert_eq!(reserved, right.try_exists().unwrap());
