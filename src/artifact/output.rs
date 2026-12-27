@@ -103,13 +103,12 @@ impl Outputs {
     fn write_metadata(
         &self,
         root: &Path,
-        copy: Option<(fs::File, fs::File)>,
+        copy: Option<PreparedCopy>,
         index: &ArtifactIndex,
         warnings: &[WarningRecord],
     ) -> Result<()> {
-        if let Some((mut source, mut destination)) = copy {
-            destination.set_len(0)?;
-            std::io::copy(&mut source, &mut destination)?;
+        if let Some(copy) = copy {
+            copy.publish()?;
         }
         write_json(root.join(self.index), index)?;
         write_json(root.join(self.fingerprints), &plan_fingerprint_map(index))?;
@@ -117,36 +116,92 @@ impl Outputs {
     }
 }
 
-fn prepare_copy(input: &Path, output: &Path) -> Result<(fs::File, fs::File)> {
+// Retain the existing inode when its access mode is already suitable.
+// A tighter Unix mode is applied only to a private staged file.
+pub(super) enum PreparedCopy {
+    InPlace(fs::File, fs::File),
+    #[cfg(unix)]
+    Staged(tempfile::NamedTempFile, PathBuf),
+}
+
+impl PreparedCopy {
+    fn publish(self) -> Result<()> {
+        match self {
+            Self::InPlace(mut source, mut destination) => {
+                destination.set_len(0)?;
+                std::io::copy(&mut source, &mut destination)?;
+            }
+            #[cfg(unix)]
+            Self::Staged(file, path) => {
+                file.persist(path).map_err(|error| error.error)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(not(unix))]
+pub(super) fn prepare_copy(input: &Path, output: &Path) -> Result<PreparedCopy> {
     let source = fs::File::open(input)?;
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create(true).truncate(false);
-    #[cfg(unix)]
-    let source_permissions = {
-        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-        let metadata = source.metadata()?;
-        let mode = (metadata.mode() & 0o044) | 0o600;
-        options.mode(mode);
-        (mode, metadata.gid())
-    };
-    let destination = options.open(output)?;
-    #[cfg(unix)]
-    restrict_manifest_copy(&destination, source_permissions)?;
-    Ok((source, destination))
+    let destination = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(output)?;
+    Ok(PreparedCopy::InPlace(source, destination))
 }
 
 #[cfg(unix)]
-fn restrict_manifest_copy(file: &fs::File, (source_mode, source_group): (u32, u32)) -> Result<()> {
+pub(super) fn prepare_copy(input: &Path, output: &Path) -> Result<PreparedCopy> {
+    use std::os::unix::fs::MetadataExt;
+    let source = fs::File::open(input)?;
+    let metadata = source.metadata()?;
+    let mode = (metadata.mode() & 0o044) | 0o600;
+    match fs::symlink_metadata(output) {
+        Ok(previous) => prepare_existing_copy(source, output, &previous, mode, metadata.gid()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            stage_copy(source, output, mode, metadata.gid())
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+#[cfg(unix)]
+fn prepare_existing_copy(
+    source: fs::File,
+    output: &Path,
+    previous: &fs::Metadata,
+    mode: u32,
+    group: u32,
+) -> Result<PreparedCopy> {
+    use std::os::unix::fs::MetadataExt;
+    let existing = previous.mode() & 0o777;
+    let mut allowed = mode & existing;
+    if previous.gid() != group {
+        allowed &= !0o040;
+    }
+    if allowed == existing {
+        let destination = fs::OpenOptions::new().write(true).open(output)?;
+        return Ok(PreparedCopy::InPlace(source, destination));
+    }
+    receipt::check_replacement_access(output, previous)?;
+    stage_copy(source, output, allowed, group)
+}
+
+#[cfg(unix)]
+fn stage_copy(mut source: fs::File, output: &Path, mode: u32, group: u32) -> Result<PreparedCopy> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    let metadata = file.metadata()?;
-    let mut mode = metadata.mode() & source_mode;
-    if metadata.gid() != source_group {
-        mode &= !0o040;
+    let parent = output.parent().expect("manifest output directory");
+    let mut file = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(mode))
+        .tempfile_in(parent)?;
+    let metadata = file.as_file().metadata()?;
+    if metadata.gid() != group {
+        file.as_file()
+            .set_permissions(fs::Permissions::from_mode(metadata.mode() & 0o707))?;
     }
-    if mode != metadata.mode() & 0o777 {
-        file.set_permissions(fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
+    std::io::copy(&mut source, file.as_file_mut())?;
+    Ok(PreparedCopy::Staged(file, output.to_path_buf()))
 }
 
 fn check_destination(path: &Path, manifest: &Path, emit_receipt: bool) -> Result<()> {
