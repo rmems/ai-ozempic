@@ -50,17 +50,18 @@ fn non_utf8_primary_manifest_is_used_and_protected() {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
 
-    let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
-    let manifest = dir.path().join(OsStr::from_bytes(b"manifest-\xff.json"));
-    std::fs::write(&manifest, b"invalid manifest JSON").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = OsStr::from_bytes(b"manifest-\xff.json");
+    std::fs::write(dir.path().join(manifest), b"invalid manifest JSON").unwrap();
     for (output, expected) in [
-        (manifest.clone(), "collides with classification manifest"),
-        (dir.path().join("output.goz1"), "manifest parse error"),
+        (manifest, "collides with classification manifest"),
+        (OsStr::new("output.goz1"), "manifest parse error"),
     ] {
         let result = Command::new(env!("CARGO_BIN_EXE_ai-ozempic"))
-            .env("AI_OZEMPIC_MANIFEST", &manifest)
-            .env("GROK_OZEMPIC_MANIFEST", dir.path().join("legacy.json"))
-            .args(["quantize-goz1", "--input-dir", "src", "--output"])
+            .current_dir(dir.path())
+            .env("AI_OZEMPIC_MANIFEST", manifest)
+            .env("GROK_OZEMPIC_MANIFEST", "legacy.json")
+            .args(["quantize-goz1", "--input-dir", ".", "--output"])
             .arg(output)
             .output()
             .unwrap();
@@ -68,7 +69,10 @@ fn non_utf8_primary_manifest_is_used_and_protected() {
         assert!(!result.status.success());
         assert!(message.contains(expected), "{message}");
     }
-    assert_eq!(std::fs::read(&manifest).unwrap(), b"invalid manifest JSON");
+    assert_eq!(
+        std::fs::read(dir.path().join(manifest)).unwrap(),
+        b"invalid manifest JSON"
+    );
 }
 
 #[test]

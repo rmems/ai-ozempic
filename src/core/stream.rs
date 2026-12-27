@@ -720,10 +720,11 @@ fn collect_weight_paths(
     let mut paths = Vec::new();
     for entry in entries {
         let path = entry?;
-        if matches!(
-            path.extension().and_then(|ext| ext.to_str()),
-            Some("safetensors" | "npy")
-        ) {
+        // Protect backups with mixed-case extensions too. Shard selection
+        // remains case-sensitive so these never change the packed model.
+        if path.extension().is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("safetensors") || ext.eq_ignore_ascii_case("npy")
+        }) {
             paths.push(path);
         }
     }
@@ -1037,7 +1038,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let shard = dir.path().join("input.safetensors");
         write_safetensors_f32(&shard, &[("weights", &[2], &[1., -1.])]);
-        let output = dir.path().join("overwrite.NPY");
+        let output = dir.path().join("overwrite.bin");
         fs::write(&output, b"old output").unwrap();
         run_quantization(&safetensors_config(dir.path(), &output)).unwrap();
         crate::verify_pack_file(&output).unwrap();
@@ -1233,6 +1234,31 @@ mod tests {
             assert!(err.to_string().contains("collides with input weight"));
             assert_eq!(fs::read(&npy).unwrap(), original_npy);
             assert_eq!(fs::read(&shard).unwrap(), original_shard);
+        }
+    }
+
+    #[test]
+    fn mixed_case_backups_are_protected_but_never_packed() {
+        let _env = test_manifest_env::Guard::unset();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write_npy_f32(&root.join("matrix.npy"), &[2], &[1., -1.]);
+        write_safetensors_f32(
+            &root.join("matrix.safetensors"),
+            &[("weights", &[2], &[1., -1.])],
+        );
+        for name in ["backup.NPY", "backup.SafeTensors"] {
+            let backup = root.join(name);
+            fs::write(&backup, b"preserve me").unwrap();
+            let err = run_quantization(&base_config(root, &backup)).unwrap_err();
+            assert!(err.to_string().contains("collides with input weight"));
+            assert_eq!(fs::read(backup).unwrap(), b"preserve me");
+        }
+        for config in [
+            base_config(root, &root.join("matrix.goz1")),
+            safetensors_config(root, &root.join("weights.goz1")),
+        ] {
+            assert_eq!(run_quantization(&config).unwrap().len(), 1);
         }
     }
 
