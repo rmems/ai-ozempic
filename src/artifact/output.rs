@@ -360,20 +360,20 @@ fn read_index_contents(path: &Path, emit_receipt: bool) -> Result<Option<Artifac
 /// Keep the original summary inode available until receipt removal succeeds.
 pub(super) fn remove_pair(summary: &Path, receipt: &Path) -> Result<()> {
     let root = summary.parent().expect("summary directory");
-    let staging = tempfile::tempdir_in(root)?;
-    let saved = staging.path().join("summary");
+    // Reserve a sibling name without requiring search access on a new directory.
+    let mut saved = tempfile::NamedTempFile::new_in(root)?.into_temp_path();
     fs::rename(summary, &saved)?;
     if let Err(remove) = fs::remove_file(receipt) {
         if let Err(restore) = fs::rename(&saved, summary) {
-            let retained = staging.keep().join("summary");
+            saved.disable_cleanup(true);
             return Err(std::io::Error::other(format!(
                 "receipt removal failed ({remove}), summary restoration failed ({restore}), recover from {}",
-                retained.display()
+                saved.display()
             )).into());
         }
         return Err(remove.into());
     }
-    staging.close()?;
+    saved.close()?;
     Ok(())
 }
 

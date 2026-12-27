@@ -35,9 +35,8 @@ cp -rf source dest          # NOT: cp -r source dest
 
 ## Codex commit attribution
 
-Add the Codex co-author trailer explicitly with
-`git commit --trailer "Co-authored-by: Codex <noreply@openai.com>"`
-when Codex contributes to a commit.
+When Codex contributes to a commit, pass its standard co-author trailer
+explicitly with `git commit --trailer`. Verify the trailer before pushing.
 
 ## Claude commit attribution
 
