@@ -102,7 +102,11 @@ pub(super) fn access_descriptor(file: &fs::File) -> std::io::Result<Vec<u32>> {
     Ok(data)
 }
 
-pub(super) fn check_write_destination(path: &Path, metadata: &fs::Metadata) -> Result<()> {
+pub(super) fn check_write_destination(
+    path: &Path,
+    metadata: &fs::Metadata,
+    will_hash: bool,
+) -> Result<()> {
     if !metadata.file_type().is_file() {
         return Err(invalid(format!(
             "receipt output destination is not a regular file: {}",
@@ -122,13 +126,15 @@ pub(super) fn check_write_destination(path: &Path, metadata: &fs::Metadata) -> R
             path.display()
         )));
     }
-    // Check permissions without truncating the existing file.
+    // Only receipt writers need to reopen sidecars for hashing.
     fs::OpenOptions::new()
+        .read(will_hash)
         .write(true)
         .open(path)
         .map_err(|error| {
             invalid(format!(
-                "cannot open receipt output for writing {}: {error}",
+                "cannot open receipt output for writing{} {}: {error}",
+                if will_hash { " and hashing" } else { "" },
                 path.display()
             ))
         })?;
@@ -154,7 +160,7 @@ fn check_replacement_access(path: &Path, metadata: &fs::Metadata) -> Result<()> 
     use std::os::unix::fs::MetadataExt;
     #[cfg(target_os = "linux")]
     reject_acl(path, "system.posix_acl_access")?;
-    check_write_destination(path, metadata)?;
+    check_write_destination(path, metadata, true)?;
     let probe = tempfile::NamedTempFile::new_in(path.parent().expect("output directory"))?;
     let new = probe.as_file().metadata()?;
     if (metadata.uid(), metadata.gid()) != (new.uid(), new.gid()) {
@@ -214,10 +220,9 @@ fn check_previous(
     }
 }
 
-pub(super) fn clear_previous_output(
+pub(super) fn check_previous_outputs(
     receipt_path: &Path,
     summary_path: &Path,
-    index_path: &Path,
     emitted: &[&str],
     recognize_summary: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<OutputPermissions> {
@@ -232,7 +237,15 @@ pub(super) fn clear_previous_output(
         recognize_emitter_receipt(path, summary_path, emitted)
     })?;
     let summary = check_previous(summary_path, recognize_summary)?;
-    let previous = OutputPermissions { summary, receipt };
+    Ok(OutputPermissions { summary, receipt })
+}
+
+pub(super) fn clear_previous_output(
+    previous: OutputPermissions,
+    receipt_path: &Path,
+    summary_path: &Path,
+    index_path: &Path,
+) -> Result<OutputPermissions> {
     let publication = recovery_permissions(&previous, index_path)?;
     for (path, permissions) in [
         (receipt_path, previous.receipt),
