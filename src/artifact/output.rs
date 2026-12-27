@@ -99,15 +99,46 @@ impl Outputs {
         warnings: &[WarningRecord],
     ) -> Result<()> {
         if self.copy_manifest {
-            // Copy bytes only. The source may be a read-only checkout or a mounted fixture.
-            let mut source = fs::File::open(manifest)?;
-            let mut destination = fs::File::create(root.join(MANIFEST_COPY))?;
-            std::io::copy(&mut source, &mut destination)?;
+            copy_manifest(manifest, &root.join(MANIFEST_COPY))?;
         }
         write_json(root.join(self.index), index)?;
         write_json(root.join(self.fingerprints), &plan_fingerprint_map(index))?;
         write_json(root.join(self.warnings), warnings)
     }
+}
+
+fn copy_manifest(input: &Path, output: &Path) -> Result<()> {
+    let mut source = fs::File::open(input)?;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    let source_permissions = {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        let metadata = source.metadata()?;
+        let mode = (metadata.mode() & 0o044) | 0o600;
+        options.mode(mode);
+        (mode, metadata.gid())
+    };
+    let mut destination = options.open(output)?;
+    #[cfg(unix)]
+    restrict_manifest_copy(&destination, source_permissions)?;
+    destination.set_len(0)?;
+    std::io::copy(&mut source, &mut destination)?;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn restrict_manifest_copy(file: &fs::File, (source_mode, source_group): (u32, u32)) -> Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let metadata = file.metadata()?;
+    let mut mode = metadata.mode() & source_mode;
+    if metadata.gid() != source_group {
+        mode &= !0o040;
+    }
+    if mode != metadata.mode() & 0o777 {
+        file.set_permissions(fs::Permissions::from_mode(mode))?;
+    }
+    Ok(())
 }
 
 fn check_destination(path: &Path, manifest: &Path) -> Result<()> {
