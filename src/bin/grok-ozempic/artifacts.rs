@@ -262,22 +262,6 @@ mod tests {
     use std::fs;
     use std::sync::OnceLock;
 
-    fn fixture_dir() -> PathBuf {
-        let d = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
-            .join("artifacts-cli-tests")
-            .join(format!(
-                "{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
-        fs::create_dir_all(&d).unwrap();
-        d
-    }
-
     fn write_baseline_manifest(dir: &Path) -> PathBuf {
         let path = dir.join("baseline.json");
         fs::write(&path, GROK1_BASELINE_JSON).unwrap();
@@ -333,18 +317,19 @@ mod tests {
 
     #[test]
     fn load_manifest_ir_spec_path_without_inventory() {
-        let dir = fixture_dir();
-        let manifest = write_baseline_manifest(&dir);
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let manifest = write_baseline_manifest(dir);
         let ir = load_manifest_ir(&manifest, None, None, None).expect("spec IR");
         assert_eq!(ir.totals.total, GROK1_TENSOR_TOTAL);
         assert_eq!(ir.manifest.shards, GROK1_TENSOR_TOTAL);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn load_manifest_ir_derives_totals_from_inventory() {
-        let dir = fixture_dir();
-        let manifest = write_baseline_manifest(&dir);
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let manifest = write_baseline_manifest(dir);
         let inventory = dir.join("inventory.json");
         fs::write(&inventory, grok1_inventory_json()).unwrap();
         let ir = load_manifest_ir(&manifest, Some(&inventory), Some("cli-ckpt"), None)
@@ -352,26 +337,26 @@ mod tests {
         assert_eq!(ir.totals.total, GROK1_TENSOR_TOTAL);
         assert_eq!(ir.manifest.checkpoint, "cli-ckpt");
         assert_eq!(ir.manifest.shards, GROK1_TENSOR_TOTAL);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn load_manifest_ir_rejects_missing_inventory() {
-        let dir = fixture_dir();
-        let manifest = write_baseline_manifest(&dir);
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let manifest = write_baseline_manifest(dir);
         let err = load_manifest_ir(&manifest, Some(&dir.join("missing.json")), None, None)
             .expect_err("missing inventory");
         assert!(
             err.to_string().contains("Failed to load inventory scan"),
             "got {err}"
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn load_manifest_ir_rejects_bad_inventory_json() {
-        let dir = fixture_dir();
-        let manifest = write_baseline_manifest(&dir);
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let manifest = write_baseline_manifest(dir);
         let inventory = dir.join("inventory.json");
         fs::write(&inventory, "{ not json").unwrap();
         let err = load_manifest_ir(&manifest, Some(&inventory), None, None)
@@ -380,13 +365,13 @@ mod tests {
             err.to_string().contains("Failed to load inventory scan"),
             "got {err}"
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn cmd_artifacts_generate_and_validate_without_inventory() {
-        let dir = fixture_dir();
-        let manifest = write_baseline_manifest(&dir);
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let manifest = write_baseline_manifest(dir);
         let out = dir.join("reports");
         cmd_artifacts(ArtifactsCommands::Generate {
             manifest: manifest.clone(),
@@ -405,13 +390,13 @@ mod tests {
             inventory: None,
         })
         .expect("validate spec reports");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn cmd_artifacts_generate_and_validate_with_inventory() {
-        let dir = fixture_dir();
-        let manifest = write_baseline_manifest(&dir);
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let manifest = write_baseline_manifest(dir);
         let inventory = dir.join("inventory.json");
         fs::write(&inventory, grok1_inventory_json()).unwrap();
         let out = dir.join("reports");
@@ -431,13 +416,13 @@ mod tests {
             inventory: Some(inventory),
         })
         .expect("validate scan-backed reports");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn cmd_artifacts_generate_rejects_non_grok1_inventory_totals() {
-        let dir = fixture_dir();
-        let manifest = write_baseline_manifest(&dir);
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let manifest = write_baseline_manifest(dir);
         let inventory = dir.join("inventory.json");
         fs::write(&inventory, mini_inventory_json()).unwrap();
         let err = cmd_artifacts(ArtifactsCommands::Generate {
@@ -452,13 +437,13 @@ mod tests {
             err.to_string().contains("Artifact validation failed"),
             "got {err}"
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn cmd_artifacts_generate_rejects_weights_dir_inventory_shard_mismatch() {
-        let dir = fixture_dir();
-        let manifest = write_baseline_manifest(&dir);
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let manifest = write_baseline_manifest(dir);
         let inventory = dir.join("inventory.json");
         fs::write(&inventory, grok1_inventory_json()).unwrap();
         let weights = dir.join("ckpt-0");
@@ -477,7 +462,6 @@ mod tests {
                 .contains("does not match inventory scan shard_count"),
             "got {err}"
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

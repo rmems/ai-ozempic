@@ -468,7 +468,10 @@ fn portable_artifact_receipt_preserves_custom_windows_acl() {
         .output()
         .unwrap();
     assert!(result.status.success(), "{result:?}");
+    let descriptor = || receipt::access_descriptor(&fs::File::open(&summary).unwrap()).unwrap();
+    let before = descriptor();
     let error = run().expect_err("preserve explicit ACL").to_string();
+    assert_eq!(descriptor(), before);
     assert!(error.contains("Windows access permissions"), "{error}");
     verify_artifact_receipt(&receipt).unwrap();
 }
