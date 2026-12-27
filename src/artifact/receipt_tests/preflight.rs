@@ -1,5 +1,15 @@
 use super::*;
 
+fn create_test_link(source: &Path, link: &Path) -> bool {
+    match fs::hard_link(source, link) {
+        Ok(()) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::Unsupported => false,
+        #[cfg(windows)]
+        Err(error) if matches!(error.raw_os_error(), Some(1 | 50)) => false,
+        Err(error) => panic!("cannot create hard-link fixture: {error}"),
+    }
+}
+
 #[test]
 fn portable_artifact_receipt_guards_shared_metadata_in_both_directions() {
     let dir = tempfile::tempdir().unwrap();
@@ -106,7 +116,9 @@ fn portable_artifact_receipt_preserves_foreign_receipt_and_hard_link_target() {
     let target = root.join("untouched.json");
     fs::remove_file(&warnings).unwrap();
     fs::write(&target, b"untouched").unwrap();
-    fs::hard_link(&target, &warnings).unwrap();
+    if !create_test_link(&target, &warnings) {
+        return;
+    }
     let error = convert_grok1_with_receipt(convert()).expect_err("reject hard-linked metadata");
     assert!(error.to_string().contains("multiple hard links"));
     assert_eq!(fs::read(&target).unwrap(), b"untouched");
@@ -312,7 +324,9 @@ fn plain_conversion_rejects_a_hard_link_to_the_input_manifest() {
     let dir = tempfile::tempdir().unwrap();
     let manifest = write_manifest(dir.path());
     let original = fs::read(&manifest).unwrap();
-    fs::hard_link(&manifest, dir.path().join("manifest.used.json")).unwrap();
+    if !create_test_link(&manifest, &dir.path().join("manifest.used.json")) {
+        return;
+    }
     let error = convert_grok1(ConvertOptions {
         checkpoint: None,
         manifest: &manifest,
@@ -358,4 +372,32 @@ fn plain_smoke_rerun_preserves_a_read_only_summary_and_index() {
     assert!(error.to_string().contains("read-only"), "{error}");
     assert_eq!(fs::read(summary).unwrap(), saved);
     assert_eq!(fs::read(index).unwrap(), saved_index);
+}
+
+#[cfg(unix)]
+#[test]
+fn private_manifest_stays_private_on_creation_and_overwrite() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = write_manifest(dir.path());
+    let copy = dir.path().join("manifest.used.json");
+    fs::set_permissions(&manifest, fs::Permissions::from_mode(0o400)).unwrap();
+    for run in [convert_grok1, convert_grok1_with_receipt] {
+        run(ConvertOptions {
+            checkpoint: None,
+            manifest: &manifest,
+            output_root: dir.path(),
+            format: GROK1_ARTIFACT_FORMAT,
+            protect_routers: true,
+            protect_norms: true,
+            dry_run: true,
+        })
+        .unwrap();
+        assert_eq!(
+            fs::metadata(&copy).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(fs::read(&manifest).unwrap(), fs::read(&copy).unwrap());
+        fs::set_permissions(&copy, fs::Permissions::from_mode(0o644)).unwrap();
+    }
 }

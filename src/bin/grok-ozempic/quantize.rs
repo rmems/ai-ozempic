@@ -363,6 +363,17 @@ mod tests {
     }
 
     #[cfg(any(unix, windows))]
+    fn create_test_link(source: &Path, link: &Path) -> bool {
+        match fs::hard_link(source, link) {
+            Ok(()) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::Unsupported => false,
+            #[cfg(windows)]
+            Err(error) if matches!(error.raw_os_error(), Some(1 | 50)) => false,
+            Err(error) => panic!("cannot create hard-link fixture: {error}"),
+        }
+    }
+
+    #[cfg(any(unix, windows))]
     #[test]
     fn hard_link_alias_detected() {
         let temp = tempfile::tempdir().unwrap();
@@ -370,7 +381,9 @@ mod tests {
         let weight = dir.join("w.npy");
         let alias = dir.join("alias_out.goz1");
         fs::write(&weight, b"payload").unwrap();
-        std::fs::hard_link(&weight, &alias).unwrap();
+        if !create_test_link(&weight, &alias) {
+            return;
+        }
         assert!(same_file_identity(&weight, &alias));
         let err = reject_input_weight_collisions(dir, &alias).unwrap_err();
         assert!(
@@ -396,7 +409,9 @@ mod tests {
             "ASCII extension must match even when basename is non-UTF-8"
         );
         let alias = dir.join("out.goz1");
-        std::fs::hard_link(&weight, &alias).unwrap();
+        if !create_test_link(&weight, &alias) {
+            return;
+        }
         let err = reject_input_weight_collisions(dir, &alias).unwrap_err();
         assert!(
             err.to_string().contains("collides"),
