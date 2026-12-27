@@ -79,7 +79,11 @@ fn check_mounted_rerun(root: &std::path::Path) {
         eprintln!("mount namespace unavailable: {stderr}");
         return;
     }
-    assert!(output.status.success(), "{stderr}");
+    assert!(
+        output.status.success(),
+        "mount checks failed: {}\n{stderr}",
+        String::from_utf8_lossy(&output.stdout)
+    );
 }
 
 /// Always generate and verify a real bundle. Exercise the bind mount inside
