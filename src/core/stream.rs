@@ -16,7 +16,7 @@ pub use paths::reject_manifest_collisions;
 
 use std::{
     collections::BTreeMap,
-    fs::{self, File},
+    fs,
     io::{BufWriter, Write},
     path::{Path, PathBuf},
 };
@@ -417,7 +417,7 @@ pub fn run_quantization(config: &QuantizationConfig) -> Result<Vec<ShardStats>> 
     }
     append_grok1_arch_metadata(&mut metadata);
 
-    let out_file = File::create(&config.output_path).map_err(AiOzempicError::Io)?;
+    let out_file = paths::open_output(output, config.manifest_path.as_deref())?;
     let mut out_writer = BufWriter::new(out_file);
 
     let mut stream = PackStreamWriter::begin(&mut out_writer, &metadata, &headers)?;

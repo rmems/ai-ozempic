@@ -44,101 +44,41 @@ fn directory_only(path: &Path) -> bool {
     bytes.ends_with(b"/") || bytes.ends_with(b"/.")
 }
 
-fn same_key(a: &Path, b: &Path) -> std::io::Result<bool> {
-    if a.as_os_str() == b.as_os_str() {
-        return Ok(true);
+/// Check the actual directory entry before writing. A new file can acquire
+/// aliases (including an NTFS short name) that do not exist at preflight.
+pub(super) fn open_output(output: &Path, manifest: Option<&Path>) -> Result<std::fs::File> {
+    use std::fs::OpenOptions;
+    match OpenOptions::new().write(true).create_new(true).open(output) {
+        Ok(file) => validate_created_output(file, output, manifest),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            let file = OpenOptions::new().write(true).open(output)?;
+            reject_manifest_collisions(output, manifest)?;
+            file.set_len(0)?;
+            Ok(file)
+        }
+        Err(e) => Err(e.into()),
     }
-    #[cfg(unix)]
-    if directory_only(a) || directory_only(b) {
-        return Ok(false);
-    }
-    let Some((left, right)) = a.file_name().zip(b.file_name()) else {
-        return Ok(false);
-    };
-    if left.is_ascii() && right.is_ascii() && !left.eq_ignore_ascii_case(right) {
-        return Ok(false);
-    }
-    missing_alias(a, b, left, right)
 }
 
-fn missing_alias(
-    a: &Path,
-    b: &Path,
-    left: &std::ffi::OsStr,
-    right: &std::ffi::OsStr,
-) -> std::io::Result<bool> {
-    // Existing paths are checked by file ID. Ask the actual destination
-    // directory how it compares ambiguous missing names, including Unicode.
-    if a.exists() || b.exists() {
-        return Ok(false);
+fn validate_created_output(
+    file: std::fs::File,
+    output: &Path,
+    manifest: Option<&Path>,
+) -> Result<std::fs::File> {
+    if let Err(error) = reject_manifest_collisions(output, manifest) {
+        drop(file);
+        std::fs::remove_file(output)?;
+        return Err(error);
     }
-    let Some((parent, root)) = a.parent().zip(b.parent()) else {
-        return Ok(false);
-    };
-    if parent != root && !same_inode_if_both_exist(parent, root) {
-        return Ok(false);
-    }
-    probe_names(root, left, right)
-}
-
-fn probe_names(
-    root: &Path,
-    left: &std::ffi::OsStr,
-    right: &std::ffi::OsStr,
-) -> std::io::Result<bool> {
-    #[cfg(target_os = "linux")]
-    let handle = directory_handle(root, left.len().max(right.len()))?;
-    #[cfg(target_os = "linux")]
-    let root = handle.as_ref().map_or(root, |(_, path)| path.as_path());
-    let probe = private_probe(root)?;
-    std::fs::File::create_new(probe.path().join(left))?;
-    let matches = probe.path().join(right).try_exists()?;
-    probe.close()?;
-    Ok(matches)
-}
-
-#[cfg(target_os = "linux")]
-fn directory_handle(
-    root: &Path,
-    leaf_len: usize,
-) -> std::io::Result<Option<(std::os::fd::OwnedFd, PathBuf)>> {
-    use rustix::fs::{Mode, OFlags, open};
-    use std::os::fd::AsRawFd;
-    // Leave space for the temporary directory without extending a near-PATH_MAX path.
-    if root.as_os_str().len() + leaf_len + 32 < 4096 {
-        return Ok(None);
-    }
-    let fd = open(
-        root,
-        OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-    )?;
-    let short = PathBuf::from(format!("/proc/self/fd/{}", fd.as_raw_fd()));
-    Ok(Some((fd, short)))
-}
-
-fn private_probe(root: &Path) -> std::io::Result<tempfile::TempDir> {
-    let mut builder = tempfile::Builder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let owner = std::fs::Permissions::from_mode(0o700);
-        builder.permissions(owner.clone());
-        let probe = builder.tempdir_in(root)?;
-        // Restore only the private probe's owner bits removed by umask.
-        std::fs::set_permissions(probe.path(), owner)?;
-        Ok(probe)
-    }
-    #[cfg(not(unix))]
-    builder.prefix(".probe").tempdir_in(root)
+    Ok(file)
 }
 
 /// True when `a` and `b` name the same file identity (hard links included).
 ///
 /// Pathname equality alone misses hard-linked aliases on Unix: two distinct
 /// paths can share an inode, and `File::create` would truncate the shared data.
-fn same_file_identity(a: &Path, b: &Path) -> std::io::Result<bool> {
-    Ok(same_key(&path_key(a), &path_key(b))? || same_inode_if_both_exist(a, b))
+fn same_file_identity(a: &Path, b: &Path) -> bool {
+    path_key(a).as_os_str() == path_key(b).as_os_str() || same_inode_if_both_exist(a, b)
 }
 
 #[cfg(unix)]
@@ -163,7 +103,7 @@ fn same_inode_if_both_exist(_a: &Path, _b: &Path) -> bool {
 }
 
 fn reject_manifest_collision(output: &Path, manifest: &Path) -> Result<()> {
-    if same_file_identity(manifest, output)? {
+    if same_file_identity(manifest, output) {
         return Err(AiOzempicError::InvalidConfig(format!(
             "--output collides with classification manifest ({}); refuse to overwrite",
             manifest.display()
@@ -176,7 +116,9 @@ pub(super) fn reject_input_weight_collisions(inputs: &[PathBuf], output: &Path) 
     let key = path_key(output);
     let exists = output.try_exists()?;
     for path in inputs {
-        if same_key(&path_key(path), &key)? || (exists && same_inode_if_both_exist(path, output)) {
+        if path_key(path).as_os_str() == key.as_os_str()
+            || (exists && same_inode_if_both_exist(path, output))
+        {
             return Err(AiOzempicError::InvalidConfig(format!(
                 "--output collides with input weight file {}; refuse to truncate quantization input",
                 path.display()
@@ -198,7 +140,7 @@ pub fn reject_manifest_collisions(output: &Path, manifest: Option<&Path>) -> Res
     // Reserve inactive paths before the first write too, so subsequent
     // runs cannot mistake a prior output for a fallback manifest.
     for backup in configured {
-        if same_file_identity(&backup, output)? {
+        if same_file_identity(&backup, output) {
             return Err(AiOzempicError::InvalidConfig(format!(
                 "--output collides with a configured fallback manifest ({})",
                 backup.display()
@@ -213,6 +155,42 @@ mod tests {
     use super::*;
     use std::fs;
 
+    fn check_new_name(configured: &Path, output: &Path) {
+        fs::write(output, b"sentinel").unwrap();
+        let aliases = configured.try_exists().unwrap();
+        fs::remove_file(output).unwrap();
+        for _ in 0..2 {
+            let result = open_output(output, Some(configured));
+            if aliases {
+                assert!(result.unwrap_err().to_string().contains("collides"));
+                assert!(!output.exists());
+            } else {
+                drop(result.unwrap());
+                fs::remove_file(output).unwrap();
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn short_name_assignment_is_checked_before_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        check_new_name(
+            &dir.path().join("ARCHIV~1.GOZ"),
+            &dir.path().join("archivedmodel.goz"),
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn win32_dot_alias_follows_actual_file_creation() {
+        let dir = tempfile::tempdir().unwrap();
+        check_new_name(
+            &dir.path().join("backup.json"),
+            &dir.path().join("backup.json."),
+        );
+    }
+
     #[test]
     fn missing_manifest_names_follow_the_destination_filesystem() {
         let dir = tempfile::tempdir().unwrap();
@@ -222,11 +200,7 @@ mod tests {
         ] {
             let configured = dir.path().join(left);
             let output = dir.path().join(right);
-            let reserved = same_file_identity(&output, &configured).unwrap();
-            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
-            fs::write(&configured, b"manifest").unwrap();
-            assert_eq!(reserved, output.try_exists().unwrap());
-            fs::remove_file(&configured).unwrap();
+            check_new_name(&configured, &output);
         }
     }
 
@@ -243,9 +217,7 @@ mod tests {
             panic!("cannot create long-name fixture: {error}");
         }
         fs::remove_file(&left).unwrap();
-        let reserved = same_file_identity(&left, &right).unwrap();
-        fs::write(&left, b"sentinel").unwrap();
-        assert_eq!(reserved, right.try_exists().unwrap());
+        check_new_name(&left, &right);
     }
 
     #[cfg(unix)]
@@ -259,7 +231,10 @@ mod tests {
                 .unwrap();
         }
         std::os::unix::fs::symlink("real/../real/out.goz1", root.join("link39")).unwrap();
-        assert!(same_file_identity(&root.join("link0"), &root.join("real/out.goz1")).unwrap());
+        assert!(same_file_identity(
+            &root.join("link0"),
+            &root.join("real/out.goz1")
+        ));
     }
 
     #[test]
@@ -268,7 +243,7 @@ mod tests {
         let dir = temp.path();
         let a = dir.join("w.npy");
         fs::write(&a, b"x").unwrap();
-        assert!(same_file_identity(&a, &a).unwrap());
+        assert!(same_file_identity(&a, &a));
     }
 
     #[cfg(any(unix, windows))]
@@ -295,8 +270,8 @@ mod tests {
         }
         let other = dir.join("other.npy");
         fs::write(&other, b"payload").unwrap();
-        assert!(!same_file_identity(&weight, &other).unwrap());
-        assert!(same_file_identity(&weight, &alias).unwrap());
+        assert!(!same_file_identity(&weight, &other));
+        assert!(same_file_identity(&weight, &alias));
         let err = reject_input_weight_collisions(&[weight], &alias).unwrap_err();
         assert!(
             err.to_string().contains("collides"),
