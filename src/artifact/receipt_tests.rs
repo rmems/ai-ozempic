@@ -335,7 +335,7 @@ fn portable_artifact_receipt_guard_uses_only_published_receipts() {
     assert!(error.to_string().contains("not a regular file"), "{error}");
     fs::remove_dir(&path).unwrap();
 
-    let error = receipt::publish_file(&path, None, |staged| {
+    let error = output::publish_file(&path, None, |staged| {
         use std::io::Write;
         staged.write_all(b"{")?;
         assert!(!path.exists());
