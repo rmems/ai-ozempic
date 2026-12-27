@@ -1,0 +1,94 @@
+use super::*;
+
+#[cfg(unix)]
+#[test]
+fn unpublished_copy_preserves_the_previous_bundle_on_cleanup_failure() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = write_manifest(dir.path());
+    let copy = dir.path().join("manifest.used.json");
+    let receipt_path = dir.path().join("artifact.receipt.json");
+    convert_grok1_with_receipt(ConvertOptions {
+        checkpoint: None,
+        manifest: &manifest,
+        output_root: dir.path(),
+        format: GROK1_ARTIFACT_FORMAT,
+        protect_routers: true,
+        protect_norms: true,
+        dry_run: true,
+    })
+    .unwrap();
+    fs::set_permissions(&copy, fs::Permissions::from_mode(0o644)).unwrap();
+    fs::set_permissions(&manifest, fs::Permissions::from_mode(0o600)).unwrap();
+    let staged = output::prepare_copy(&manifest, &copy).unwrap();
+    let previous = receipt::OutputPermissions {
+        receipt: Some(fs::metadata(&receipt_path).unwrap().permissions()),
+        summary: None,
+    };
+    // A directory cannot be unlinked as a file. Simulate failure on the first removal.
+    let result = output::invalidate_then_publish(Some(staged), || {
+        receipt::clear_previous_output(
+            previous,
+            dir.path(),
+            &dir.path().join("conversion.summary.md"),
+            &dir.path().join("artifact.index.json"),
+        )
+    });
+    assert!(result.is_err());
+    assert_eq!(fs::metadata(&copy).unwrap().mode() & 0o777, 0o644);
+    verify_artifact_receipt(&receipt_path).unwrap();
+}
+
+#[test]
+fn malformed_digest_preserves_the_prior_receipt() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = write_manifest(dir.path());
+    let smoke = || SmokeOptions {
+        checkpoint: None,
+        manifest: &manifest,
+        output_root: dir.path(),
+        block: 0,
+        include_embedding: false,
+        include_final_norm: false,
+        dry_run: true,
+    };
+    smoke_grok1_with_receipt(smoke()).unwrap();
+    let path = dir.path().join("smoke.receipt.json");
+    let mut receipt = verify_artifact_receipt(&path).unwrap();
+    for digest in ["damaged".to_owned(), "A".repeat(64), "x".repeat(64)] {
+        receipt.files[0].sha256 = digest;
+        let bytes = serde_json::to_vec(&receipt).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        for run in [smoke_grok1, smoke_grok1_with_receipt] {
+            let error = run(smoke()).unwrap_err().to_string();
+            assert!(error.contains("invalid SHA-256 digest"), "{error}");
+            assert!(error.contains("move it aside"));
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn plain_conversion_can_tighten_a_write_only_copy() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let root = tempfile::tempdir().unwrap();
+    let input = write_manifest(root.path());
+    let copy = root.path().join("manifest.used.json");
+    fs::write(&copy, b"old").unwrap();
+    fs::set_permissions(&input, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::set_permissions(&copy, fs::Permissions::from_mode(0o204)).unwrap();
+    convert_grok1(ConvertOptions {
+        checkpoint: None,
+        manifest: &input,
+        output_root: root.path(),
+        format: GROK1_ARTIFACT_FORMAT,
+        protect_routers: true,
+        protect_norms: true,
+        dry_run: true,
+    })
+    .unwrap();
+    assert_eq!(fs::metadata(&copy).unwrap().mode() & 0o777, 0o200);
+    fs::set_permissions(&copy, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(fs::read(copy).unwrap(), fs::read(input).unwrap());
+}

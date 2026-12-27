@@ -160,7 +160,6 @@ pub(super) fn check_replacement_access(path: &Path, metadata: &fs::Metadata) -> 
     use std::os::unix::fs::MetadataExt;
     #[cfg(target_os = "linux")]
     reject_acl(path, "system.posix_acl_access")?;
-    check_write_destination(path, metadata, true)?;
     let probe = tempfile::NamedTempFile::new_in(path.parent().expect("output directory"))?;
     let new = probe.as_file().metadata()?;
     if (metadata.uid(), metadata.gid()) != (new.uid(), new.gid()) {
@@ -201,13 +200,19 @@ fn check_replacement_access(_path: &Path, _metadata: &fs::Metadata) -> Result<()
     Ok(())
 }
 
+fn check_prior_access(path: &Path, metadata: &fs::Metadata) -> Result<()> {
+    #[cfg(unix)]
+    check_write_destination(path, metadata, true)?;
+    check_replacement_access(path, metadata)
+}
+
 fn check_previous(
     path: &Path,
     recognize: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<Option<fs::Permissions>> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_file() => {
-            check_replacement_access(path, &metadata)?;
+            check_prior_access(path, &metadata)?;
             recognize(path)?;
             Ok(Some(metadata.permissions()))
         }
@@ -260,6 +265,9 @@ pub(super) fn clear_previous_output(
 
 fn recognize_emitter_receipt(path: &Path, summary: &Path, emitted: &[&str]) -> Result<()> {
     let receipt = read_receipt(path)?;
+    if receipt.files.iter().any(|file| !is_sha256(&file.sha256)) {
+        return Err(invalid_receipt(path, "invalid SHA-256 digest"));
+    }
     let summary_name = summary.file_name().and_then(|name| name.to_str());
     let shared_metadata = (!receipt.dry_run).then_some(ARTIFACT_META_FILE);
     let expected: BTreeSet<_> = emitted
@@ -280,6 +288,13 @@ fn recognize_emitter_receipt(path: &Path, summary: &Path, emitted: &[&str]) -> R
         ));
     }
     Ok(())
+}
+
+fn is_sha256(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn recovery_permissions(
