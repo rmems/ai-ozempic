@@ -29,11 +29,17 @@ fn unreadable_staged_summary_preserves_the_previous_bundle() {
     };
     run(0).unwrap();
     let receipt = dir.path().join("smoke.receipt.json");
+    {
+        // Removing directory search bits must not affect file-only rollback.
+        let _restore = RestoreMask(umask(Mode::XUSR));
+        run(1).unwrap();
+        verify_artifact_receipt(&receipt).unwrap();
+    }
     let saved = fs::read(&receipt).unwrap();
     let retry = {
         // Restore before the test harness and coverage runtime flush files.
         let _restore = RestoreMask(umask(Mode::RUSR));
-        run(1)
+        run(2)
     };
     if !rustix::process::geteuid().is_root() {
         let err = retry.as_ref().unwrap_err();
