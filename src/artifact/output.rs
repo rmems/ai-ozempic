@@ -314,19 +314,23 @@ pub(super) fn recognized_bytes(existing: &[u8], expected: &[u8]) -> bool {
 
 fn read_previous_index(path: &Path, emit_receipt: bool) -> Result<Option<ArtifactIndex>> {
     match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_file() => match fs::read(path) {
-            Ok(bytes) => Ok(serde_json::from_slice(&bytes).ok()),
-            // A plain writer can retry the same operation against its own
-            // rendering. Receipt writers must still be able to hash the index.
-            Err(e) if !emit_receipt && e.kind() == std::io::ErrorKind::PermissionDenied => Ok(None),
-            Err(e) => Err(e.into()),
-        },
+        Ok(metadata) if metadata.file_type().is_file() => read_index_contents(path, emit_receipt),
         Ok(_) => Err(GrokOzempicError::ArtifactValidation(format!(
             "previous index is not a regular file: {}",
             path.display()
         ))),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.into()),
+    }
+}
+
+fn read_index_contents(path: &Path, emit_receipt: bool) -> Result<Option<ArtifactIndex>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes).ok()),
+        // A plain writer can retry the same operation against its own
+        // rendering. Receipt writers must still be able to hash the index.
+        Err(e) if !emit_receipt && e.kind() == std::io::ErrorKind::PermissionDenied => Ok(None),
+        Err(e) => Err(e.into()),
     }
 }
 
