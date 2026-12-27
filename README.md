@@ -151,6 +151,12 @@ writes finish in a trusted directory.
 
 A previous index must be readable if its summary is still present. A matching
 receipt can identify the summary when the index is missing or malformed.
+An interrupted replacement can leave a hidden file named
+`.<summary filename>.rollback-*`. If the original receipt remains and the
+summary is missing, restore the backup under the summary name and verify
+the receipt before trusting it. Keep unrelated files and unverified backups
+separate from new runs. The emitter does not delete files by name pattern.
+
 If access is denied, restore access or use a fresh output directory.
 
 On Unix, use a private directory and `umask 077` for private runs and retries.

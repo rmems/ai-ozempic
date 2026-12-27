@@ -271,13 +271,48 @@ fn receipt_removal_failure_restores_the_verified_summary() {
     let summary = dir.path().join("smoke.summary.md");
     let receipt = dir.path().join("smoke.receipt.json");
     let before = fs::read(&summary).unwrap();
-    let previous = receipt::OutputPermissions {
-        receipt: Some(fs::metadata(&receipt).unwrap().permissions()),
-        summary: Some(fs::metadata(&summary).unwrap().permissions()),
-    };
-    // The second unlink must fail even for root.
-    receipt::clear_previous_output(previous, dir.path(), &summary).unwrap_err();
+    let err = output::remove_pair_with(
+        &summary,
+        || {
+            assert!(!summary.try_exists()?);
+            Err(std::io::Error::other("injected receipt failure"))
+        },
+        |_| panic!("no disposal on rollback"),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("injected receipt failure"));
     assert_eq!(fs::read(&summary).unwrap(), before);
+    verify_artifact_receipt(&receipt).unwrap();
+}
+
+#[test]
+fn backup_cleanup_failure_does_not_abort_publication() {
+    let dir = tempfile::tempdir().unwrap();
+    let summary = dir.path().join("smoke.summary.md");
+    let receipt = dir.path().join("smoke.receipt.json");
+    fs::write(&summary, b"old").unwrap();
+    fs::write(&receipt, b"receipt").unwrap();
+    output::remove_pair_with(
+        &summary,
+        || fs::remove_file(&receipt),
+        |mut backup| {
+            assert!(!receipt.try_exists()?);
+            backup.disable_cleanup(true);
+            Err(std::io::ErrorKind::PermissionDenied.into())
+        },
+    )
+    .unwrap();
+    let manifest = write_manifest(dir.path());
+    smoke_grok1_with_receipt(SmokeOptions {
+        checkpoint: None,
+        manifest: &manifest,
+        output_root: dir.path(),
+        block: 1,
+        include_embedding: false,
+        include_final_norm: false,
+        dry_run: true,
+    })
+    .unwrap();
     verify_artifact_receipt(&receipt).unwrap();
 }
 
