@@ -322,8 +322,9 @@ pub fn run_quantization(config: &QuantizationConfig) -> Result<Vec<ShardStats>> 
         QuantizationInputFormat::NpyDir => "npy",
     };
     let selected: Vec<_> = weights
-        .into_iter()
+        .iter()
         .filter(|path| path.extension().is_some_and(|ext| ext == extension))
+        .cloned()
         .collect();
     if selected.is_empty() {
         return Err(AiOzempicError::InvalidConfig(format!(
@@ -417,7 +418,7 @@ pub fn run_quantization(config: &QuantizationConfig) -> Result<Vec<ShardStats>> 
     }
     append_grok1_arch_metadata(&mut metadata);
 
-    let out_file = paths::open_output(output, config.manifest_path.as_deref())?;
+    let out_file = paths::open_output(output, config.manifest_path.as_deref(), &weights)?;
     let mut out_writer = BufWriter::new(out_file);
 
     let mut stream = PackStreamWriter::begin(&mut out_writer, &metadata, &headers)?;

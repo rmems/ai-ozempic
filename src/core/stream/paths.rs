@@ -46,31 +46,132 @@ fn directory_only(path: &Path) -> bool {
 
 /// Check the actual directory entry before writing. A new file can acquire
 /// aliases (including an NTFS short name) that do not exist at preflight.
-pub(super) fn open_output(output: &Path, manifest: Option<&Path>) -> Result<std::fs::File> {
+pub(super) fn open_output(
+    output: &Path,
+    manifest: Option<&Path>,
+    weights: &[PathBuf],
+) -> Result<std::fs::File> {
+    if output.is_symlink() && !output.try_exists()? {
+        return open_target(&path_key(output), manifest, weights);
+    }
+    open_target(output, manifest, weights)
+}
+
+fn open_target(
+    output: &Path,
+    manifest: Option<&Path>,
+    weights: &[PathBuf],
+) -> Result<std::fs::File> {
+    let (file, created) = open_without_truncation(output)?;
+    let check = reject_manifest_collisions(output, manifest)
+        .and_then(|_| check_open_file(&file, manifest, weights));
+    if let Err(error) = check {
+        if created {
+            rollback_empty_output(&file, output, &error)?;
+        }
+        return Err(error);
+    }
+    if !created {
+        truncate_regular(&file)?;
+    }
+    Ok(file)
+}
+
+fn truncate_regular(file: &std::fs::File) -> std::io::Result<()> {
+    if file.metadata()?.is_file() {
+        file.set_len(0)?;
+    }
+    Ok(())
+}
+
+fn open_without_truncation(output: &Path) -> std::io::Result<(std::fs::File, bool)> {
     use std::fs::OpenOptions;
     match OpenOptions::new().write(true).create_new(true).open(output) {
-        Ok(file) => validate_created_output(file, output, manifest),
+        Ok(file) => Ok((file, true)),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            let file = OpenOptions::new().write(true).open(output)?;
-            reject_manifest_collisions(output, manifest)?;
-            file.set_len(0)?;
-            Ok(file)
+            Ok((OpenOptions::new().write(true).open(output)?, false))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+fn rollback_empty_output(
+    file: &std::fs::File,
+    path: &Path,
+    collision: &AiOzempicError,
+) -> Result<()> {
+    let remove = || -> std::io::Result<()> {
+        if file.metadata()?.len() != 0 || !matches_handle(file, path)? {
+            return Err(std::io::Error::other("destination changed"));
+        }
+        std::fs::remove_file(path)
+    };
+    remove().map_err(|e| {
+        AiOzempicError::InvalidConfig(format!(
+            "{collision}; could not remove empty output {}: {e}",
+            path.display()
+        ))
+    })
+}
+
+fn check_open_file(
+    file: &std::fs::File,
+    manifest: Option<&Path>,
+    weights: &[PathBuf],
+) -> Result<()> {
+    let manifests = manifest
+        .into_iter()
+        .map(Path::to_owned)
+        .chain(manifest_env_paths());
+    for path in manifests {
+        reject_open_alias(file, &path, "classification manifest")?;
+    }
+    for path in weights {
+        reject_open_alias(file, path, "input weight file")?;
+    }
+    Ok(())
+}
+
+fn reject_open_alias(file: &std::fs::File, path: &Path, kind: &str) -> Result<()> {
+    match matches_handle(file, path) {
+        Ok(true) => Err(AiOzempicError::InvalidConfig(format!(
+            "--output collides with {kind} ({})",
+            path.display()
+        ))),
+        Ok(false) => Ok(()),
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(())
         }
         Err(e) => Err(e.into()),
     }
 }
 
-fn validate_created_output(
-    file: std::fs::File,
-    output: &Path,
-    manifest: Option<&Path>,
-) -> Result<std::fs::File> {
-    if let Err(error) = reject_manifest_collisions(output, manifest) {
-        drop(file);
-        std::fs::remove_file(output)?;
-        return Err(error);
-    }
-    Ok(file)
+#[cfg(unix)]
+fn matches_handle(file: &std::fs::File, path: &Path) -> std::io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let output = file.metadata()?;
+    let input = std::fs::metadata(path)?;
+    Ok((output.dev(), output.ino()) == (input.dev(), input.ino()))
+}
+
+#[cfg(windows)]
+fn matches_handle(file: &std::fs::File, path: &Path) -> std::io::Result<bool> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let input = std::fs::OpenOptions::new().access_mode(0).open(path)?;
+    let info = winapi_util::file::information(file)?;
+    let other = winapi_util::file::information(&input)?;
+    Ok(info.volume_serial_number() == other.volume_serial_number()
+        && info.file_index() == other.file_index())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn matches_handle(_file: &std::fs::File, _path: &Path) -> std::io::Result<bool> {
+    Ok(false)
 }
 
 /// True when `a` and `b` name the same file identity (hard links included).
@@ -155,12 +256,50 @@ mod tests {
     use super::*;
     use std::fs;
 
+    #[cfg(unix)]
+    #[test]
+    fn dangling_output_and_device_preserve_stream_semantics() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("latest.goz1");
+        std::os::unix::fs::symlink("run.goz1", &link).unwrap();
+        drop(open_output(&link, None, &[]).unwrap());
+        assert!(link.is_symlink());
+        assert!(dir.path().join("run.goz1").is_file());
+        drop(open_output(Path::new("/dev/null"), None, &[]).unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn held_output_is_checked_even_if_its_name_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("out");
+        let manifest = dir.path().join("manifest");
+        fs::write(&output, b"policy").unwrap();
+        let file = fs::OpenOptions::new().write(true).open(&output).unwrap();
+        fs::rename(&output, &manifest).unwrap();
+        fs::write(&output, b"new").unwrap();
+        assert!(check_open_file(&file, Some(&manifest), &[]).is_err());
+        assert_eq!(fs::read(manifest).unwrap(), b"policy");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn output_creation_rechecks_dangling_weight_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("out");
+        let weight = dir.path().join("backup.NPY");
+        std::os::unix::fs::symlink("out", &weight).unwrap();
+        let err = open_output(&output, None, &[weight]).unwrap_err();
+        assert!(err.to_string().contains("input weight file"));
+        assert!(!output.exists());
+    }
+
     fn check_new_name(configured: &Path, output: &Path) {
         fs::write(output, b"sentinel").unwrap();
         let aliases = configured.try_exists().unwrap();
         fs::remove_file(output).unwrap();
         for _ in 0..2 {
-            let result = open_output(output, Some(configured));
+            let result = open_output(output, Some(configured), &[]);
             if aliases {
                 assert!(result.unwrap_err().to_string().contains("collides"));
                 assert!(!output.exists());
