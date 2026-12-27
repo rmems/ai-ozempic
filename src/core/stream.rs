@@ -11,6 +11,9 @@
 //! **JAX / Flax** checkpoints are not read directly; export tensors to **`.npy`**
 //! (or **safetensors**) first. Python **pickle** is not supported.
 
+mod paths;
+pub use paths::reject_output_path_collisions;
+
 use std::{
     collections::BTreeMap,
     fs::{self, File},
@@ -99,22 +102,22 @@ pub const MANIFEST_ENV_VAR: &str = "AI_OZEMPIC_MANIFEST";
 /// `test_manifest_env` so they never call process-wide `set_var` /
 /// `remove_var` (unsafe on Unix when other threads may read the env).
 pub fn manifest_env_path() -> Option<PathBuf> {
-    #[cfg(test)]
-    if let Some(forced) = test_manifest_env::current() {
-        return forced.map(PathBuf::from);
-    }
     manifest_env_paths().next()
 }
 
 /// Nonempty native paths from both manifest environment variables, in precedence order.
 pub fn manifest_env_paths() -> impl Iterator<Item = PathBuf> {
-    [MANIFEST_ENV_VAR, "GROK_OZEMPIC_MANIFEST"]
-        .into_iter()
-        .filter_map(|key| {
-            std::env::var_os(key)
-                .filter(|s| !s.is_empty())
-                .map(PathBuf::from)
-        })
+    let configured = [MANIFEST_ENV_VAR, "GROK_OZEMPIC_MANIFEST"].map(|key| {
+        std::env::var_os(key)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+    });
+    #[cfg(test)]
+    let configured = match test_manifest_env::current() {
+        Some(path) => [path.map(PathBuf::from), None],
+        None => configured,
+    };
+    configured.into_iter().flatten()
 }
 
 /// Resolve the xai-dissect manifest that governs this `run_quantization`
@@ -306,6 +309,11 @@ pub struct ShardStats {
 /// Keep input files stable until the run finishes. Both passes read file-backed
 /// memory, and truncating a mapped shard can interrupt the process.
 pub fn run_quantization(config: &QuantizationConfig) -> Result<Vec<ShardStats>> {
+    reject_output_path_collisions(
+        Path::new(&config.input_dir),
+        Path::new(&config.output_path),
+        config.manifest_path.as_deref(),
+    )?;
     let dissect_manifest = resolve_manifest(config)?;
     maybe_warn_router_patterns_deprecated(dissect_manifest.as_ref(), config);
 
@@ -1023,6 +1031,37 @@ mod tests {
         let raw = [0x00u8, 0x00];
         let result = bf16_bytes_to_f32(&raw);
         assert_eq!(result[0], 0.0f32);
+    }
+
+    #[test]
+    fn direct_quantization_preserves_manifest_and_input_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let policy = dir.path().join("policy.json");
+        let weights = dir.path().join("weight.npy");
+        write_npy_f32(&weights, &[2], &[1.0, -1.0]);
+        let bytes = std::fs::read(in_tree_structural_manifest()).unwrap();
+        std::fs::write(&policy, &bytes).unwrap();
+
+        let _env = test_manifest_env::Guard::set(policy.to_str().unwrap());
+        for path in [&policy, &weights] {
+            let before = std::fs::read(path).unwrap();
+            let config = base_config(dir.path(), path);
+            let error = run_quantization(&config).unwrap_err().to_string();
+            assert!(error.contains("collides"), "{error}");
+            assert_eq!(std::fs::read(path).unwrap(), before);
+        }
+        let alias = dir.path().join("output.goz1");
+        match std::fs::hard_link(&policy, &alias) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::Unsupported => return,
+            #[cfg(windows)]
+            Err(e) if matches!(e.raw_os_error(), Some(1 | 50)) => return,
+            Err(e) => panic!("hard-link fixture: {e}"),
+        }
+        let config = base_config(dir.path(), &alias);
+        let error = run_quantization(&config).unwrap_err().to_string();
+        assert!(error.contains("classification manifest"), "{error}");
+        assert_eq!(std::fs::read(policy).unwrap(), bytes);
     }
 
     #[test]
