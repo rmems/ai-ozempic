@@ -363,6 +363,7 @@ pub(super) fn remove_pair(summary: &Path, receipt: &Path) -> Result<()> {
         summary,
         || fs::remove_file(receipt),
         |backup| backup.close(),
+        &mut std::io::stderr(),
     )
 }
 
@@ -370,6 +371,7 @@ pub(super) fn remove_pair_with(
     summary: &Path,
     remove_receipt: impl FnOnce() -> std::io::Result<()>,
     dispose: impl FnOnce(tempfile::TempPath) -> std::io::Result<()>,
+    warnings: &mut dyn Write,
 ) -> Result<()> {
     let root = summary.parent().expect("summary directory");
     let name = summary
@@ -394,7 +396,8 @@ pub(super) fn remove_pair_with(
     // The previous receipt is gone. Cleanup must not stop its replacement.
     let backup = saved.to_path_buf();
     if let Err(error) = dispose(saved) {
-        eprintln!(
+        let _ = writeln!(
+            warnings,
             "warning: could not remove summary backup {}: {error}",
             backup.display()
         );

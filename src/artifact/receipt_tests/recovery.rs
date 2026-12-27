@@ -278,6 +278,7 @@ fn receipt_removal_failure_restores_the_verified_summary() {
             Err(std::io::Error::other("injected receipt failure"))
         },
         |_| panic!("no disposal on rollback"),
+        &mut std::io::sink(),
     )
     .unwrap_err();
     assert!(err.to_string().contains("injected receipt failure"));
@@ -292,16 +293,22 @@ fn backup_cleanup_failure_does_not_abort_publication() {
     let receipt = dir.path().join("smoke.receipt.json");
     fs::write(&summary, b"old").unwrap();
     fs::write(&receipt, b"receipt").unwrap();
+    let mut leftover = None;
     output::remove_pair_with(
         &summary,
         || fs::remove_file(&receipt),
         |mut backup| {
             assert!(!receipt.try_exists()?);
+            leftover = Some(backup.to_path_buf());
             backup.disable_cleanup(true);
             Err(std::io::ErrorKind::PermissionDenied.into())
         },
+        // An empty slice rejects the diagnostic with WriteZero.
+        &mut &mut [][..],
     )
     .unwrap();
+    let backup = leftover.expect("backup disposal was attempted");
+    assert_eq!(fs::read(backup).unwrap(), b"old");
     let manifest = write_manifest(dir.path());
     smoke_grok1_with_receipt(SmokeOptions {
         checkpoint: None,
