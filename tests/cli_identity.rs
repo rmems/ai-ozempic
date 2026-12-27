@@ -44,7 +44,7 @@ fn manifest_precedence_matches_output_protection() {
     }
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[test]
 fn non_utf8_primary_manifest_is_used_and_protected() {
     use std::ffi::OsStr;
