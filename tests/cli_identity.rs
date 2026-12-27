@@ -78,6 +78,9 @@ fn missing_fallback_beneath_a_directory_alias_is_reserved_on_both_runs() {
     let real = dir.path().join("real");
     std::fs::create_dir(&real).unwrap();
     std::os::unix::fs::symlink(&real, dir.path().join("alias")).unwrap();
+    let directory_only = dir.path().join("alias/pack.goz1/");
+    let output = real.join("pack.goz1");
+    ai_ozempic::core::stream::reject_manifest_collisions(&output, Some(&directory_only)).unwrap();
     for _ in 0..2 {
         let result = Command::new(env!("CARGO_BIN_EXE_ai-ozempic"))
             .current_dir(dir.path())

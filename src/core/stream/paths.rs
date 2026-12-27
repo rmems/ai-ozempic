@@ -8,15 +8,31 @@ fn path_key(path: &Path) -> PathBuf {
     if let Ok(c) = path.canonicalize() {
         return c;
     }
-    // A new output has no file identity yet. Resolve the existing
-    // directory so a symlink or relative spelling cannot hide a collision.
-    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
-    if let (Some(parent), Some(name)) = (absolute.parent(), absolute.file_name())
-        && let Ok(directory) = parent.canonicalize()
-    {
-        return directory.join(name);
+    let mut current = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    // A dangling link can become valid when the output is created.
+    // Resolve relative targets from the link's actual parent, bounding cycles.
+    for _ in 0..40 {
+        let Some((parent, name)) = current.parent().zip(current.file_name()) else {
+            break;
+        };
+        #[cfg(unix)]
+        if directory_only(&current) {
+            break;
+        }
+        let directory = parent.canonicalize().unwrap_or_else(|_| parent.to_owned());
+        let leaf = directory.join(name);
+        match leaf.read_link() {
+            Ok(target) => current = directory.join(target),
+            Err(_) => return leaf,
+        }
     }
-    absolute
+    current
+}
+
+#[cfg(unix)]
+fn directory_only(path: &Path) -> bool {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    bytes.ends_with(b"/") || bytes.ends_with(b"/.")
 }
 
 /// True when `a` and `b` name the same file identity (hard links included).
@@ -24,7 +40,7 @@ fn path_key(path: &Path) -> PathBuf {
 /// Pathname equality alone misses hard-linked aliases on Unix: two distinct
 /// paths can share an inode, and `File::create` would truncate the shared data.
 fn same_file_identity(a: &Path, b: &Path) -> bool {
-    if path_key(a) == path_key(b) {
+    if path_key(a).as_os_str() == path_key(b).as_os_str() {
         return true;
     }
     same_inode_if_both_exist(a, b)
@@ -62,8 +78,12 @@ fn reject_manifest_collision(output: &Path, manifest: &Path) -> Result<()> {
 }
 
 pub(super) fn reject_input_weight_collisions(inputs: &[PathBuf], output: &Path) -> Result<()> {
+    let key = path_key(output);
+    let exists = output.try_exists()?;
     for path in inputs {
-        if same_file_identity(path, output) {
+        if path_key(path).as_os_str() == key.as_os_str()
+            || (exists && same_inode_if_both_exist(path, output))
+        {
             return Err(AiOzempicError::InvalidConfig(format!(
                 "--output collides with input weight file {}; refuse to truncate quantization input",
                 path.display()

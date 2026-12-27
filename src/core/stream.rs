@@ -1048,6 +1048,29 @@ mod tests {
         assert_eq!(fs::read(shard).unwrap(), saved);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn dangling_manifest_links_reserve_their_target_before_first_write() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let target = root.join("next.json");
+        let fallback = root.join("fallback.json");
+        symlink("next.json", &fallback).unwrap();
+        write_npy_f32(&root.join("block_000.slot_11.router.npy"), &[2], &[1., -1.]);
+        let _env = test_manifest_env::Guard::set(fallback.to_str().unwrap());
+        let mut config = base_config(root, &target);
+        config.manifest_path = Some(in_tree_structural_manifest());
+        for _ in 0..2 {
+            let err = run_quantization(&config).unwrap_err();
+            assert!(
+                err.to_string().contains("configured fallback manifest"),
+                "{err}"
+            );
+            assert!(!target.exists());
+        }
+    }
+
     #[test]
     fn direct_quantization_preserves_manifest_and_input_files() {
         let dir = tempfile::tempdir().unwrap();
