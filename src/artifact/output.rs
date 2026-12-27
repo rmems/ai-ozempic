@@ -5,6 +5,7 @@ use super::{
     plan_fingerprint_map, receipt, reject_manifest_alias, smoke_summary, write_json,
 };
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 const MANIFEST_COPY: &str = "manifest.used.json";
@@ -100,7 +101,11 @@ impl Outputs {
             root,
             index,
             emit_receipt.then_some(receipt_path),
-            (self.summary, summary, writer),
+            Summary {
+                name: self.summary,
+                text: summary,
+                writer,
+            },
             permissions,
             emitted,
         )
@@ -279,11 +284,56 @@ fn read_previous_index(path: &Path) -> Result<Option<ArtifactIndex>> {
     }
 }
 
+pub(super) fn publish_file(
+    path: &Path,
+    permissions: Option<fs::Permissions>,
+    write: impl FnOnce(&mut fs::File) -> Result<()>,
+) -> Result<()> {
+    let root = path
+        .parent()
+        .expect("output is placed inside the output root");
+    let builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    let builder = {
+        use std::os::unix::fs::PermissionsExt;
+        let mut builder = builder;
+        // Apply restrictions at creation so staged data is private too.
+        let mode = permissions.map_or(0o666, |p| p.mode() & 0o666);
+        builder.permissions(fs::Permissions::from_mode(mode));
+        builder
+    };
+    #[cfg(not(unix))]
+    let _ = permissions;
+    let mut staged = builder.tempfile_in(root)?;
+    write(staged.as_file_mut())?;
+    staged.persist(path).map_err(|error| error.error)?;
+    Ok(())
+}
+
+struct Summary {
+    name: &'static str,
+    text: String,
+    writer: Option<fs::File>,
+}
+
+impl Summary {
+    fn publish(self, path: &Path, permissions: Option<fs::Permissions>) -> Result<()> {
+        if let Some(mut file) = self.writer {
+            file.set_len(0)?;
+            file.write_all(self.text.as_bytes())?;
+            return Ok(());
+        }
+        publish_file(path, permissions, |file| {
+            Ok(file.write_all(self.text.as_bytes())?)
+        })
+    }
+}
+
 fn finish_metadata_outputs(
     output_root: &Path,
     index: &ArtifactIndex,
     receipt_path: Option<PathBuf>,
-    (summary_path, summary, writer): (&'static str, String, Option<fs::File>),
+    summary: Summary,
     permissions: receipt::OutputPermissions,
     mut emitted: Vec<&str>,
 ) -> Result<()> {
@@ -298,23 +348,15 @@ fn finish_metadata_outputs(
         })?;
         emitted.push(meta);
     }
-    if let Some(mut file) = writer {
-        use std::io::Write;
-        file.set_len(0)?;
-        file.write_all(summary.as_bytes())?;
-        return Ok(());
-    }
-    receipt::publish_summary(
-        &output_root.join(summary_path),
-        &summary,
-        permissions.summary,
-    )?;
-    emitted.push(summary_path);
+    let summary_path = output_root.join(summary.name);
+    let name = summary.name;
+    summary.publish(&summary_path, permissions.summary)?;
+    emitted.push(name);
     if let Some(path) = receipt_path {
         let result = receipt::build(output_root, index.dry_run, &emitted)
             .and_then(|receipt| receipt::publish(&path, &receipt, permissions.receipt));
         if let Err(error) = result {
-            fs::remove_file(output_root.join(summary_path)).map_err(|cleanup| {
+            fs::remove_file(summary_path).map_err(|cleanup| {
                 GrokOzempicError::ArtifactValidation(format!(
                     "{error}; failed to remove incomplete run summary: {cleanup}"
                 ))
