@@ -190,6 +190,13 @@ fn prepare_existing_copy(
     }
     if allowed == existing {
         let destination = fs::OpenOptions::new().write(true).open(output)?;
+        let input = source.metadata()?;
+        let target = destination.metadata()?;
+        if (input.dev(), input.ino()) == (target.dev(), target.ino()) {
+            return Err(GrokOzempicError::ArtifactValidation(
+                "input manifest aliases the manifest copy".into(),
+            ));
+        }
         return Ok(PreparedCopy::InPlace(source, destination));
     }
     receipt::check_replacement_access(output, previous)?;
@@ -220,12 +227,11 @@ fn check_destination(path: &Path, manifest: &Path, emit_receipt: bool) -> Result
             } else {
                 "metadata output"
             };
-            reject_manifest_alias(manifest, path, label)?;
             receipt::check_write_destination(path, &metadata, emit_receipt)?;
             // Linux file bind mounts can alias any source or sibling with nlink == 1.
             #[cfg(target_os = "linux")]
             receipt::reject_file_mount(path)?;
-            Ok(())
+            reject_manifest_alias(manifest, path, label)
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error.into()),

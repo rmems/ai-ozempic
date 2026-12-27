@@ -2,6 +2,21 @@ use super::*;
 
 #[cfg(unix)]
 #[test]
+fn in_place_copy_rejects_identical_open_files() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = write_manifest(dir.path());
+    fs::set_permissions(&manifest, fs::Permissions::from_mode(0o600)).unwrap();
+    let original = fs::read(&manifest).unwrap();
+    let result = output::prepare_copy(&manifest, &manifest);
+    assert!(
+        matches!(result, Err(error) if error.to_string().contains("aliases the manifest copy"))
+    );
+    assert_eq!(fs::read(manifest).unwrap(), original);
+}
+
+#[cfg(unix)]
+#[test]
 fn unpublished_copy_preserves_the_previous_bundle_on_cleanup_failure() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let dir = tempfile::tempdir().unwrap();

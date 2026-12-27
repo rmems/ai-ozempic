@@ -16,24 +16,43 @@ const MOUNT_CHECKS: &str = r#"
 cli=$1
 root=$2
 out="$root/bundle"
+log="$root/log"
+trap 'if [ "$?" -ne 0 ] && [ -f "$log" ]; then cat "$log" >&2; fi' EXIT
 mount --bind "$root/copy" "$out/smoke.summary.md"
 if "$cli" smoke-grok1 --manifest "$3" --output-root "$out" \
-    --block 1 --dry-run --emit-receipt > "$root/log" 2>&1; then exit 1; fi
-grep -q 'cannot replace mounted output' "$root/log"
+    --block 1 --dry-run --emit-receipt > "$log" 2>&1; then exit 1; fi
+grep -q 'cannot replace mounted output' "$log"
 umount "$out/smoke.summary.md"
 cp "$3" "$root/input.json"
 mount --bind "$root/input.json" "$out/smoke.warnings.json"
 if "$cli" smoke-grok1 --manifest "$root/input.json" --output-root "$out" \
-    --block 1 --dry-run --emit-receipt > "$root/log" 2>&1; then exit 1; fi
-grep -q 'cannot replace mounted output.*smoke.warnings.json' "$root/log"
+    --block 1 --dry-run --emit-receipt > "$log" 2>&1; then exit 1; fi
+grep -q 'cannot replace mounted output.*smoke.warnings.json' "$log"
 cmp "$3" "$root/input.json"
 umount "$out/smoke.warnings.json"
 touch "$out/manifest.used.json"
 mount --bind "$root/input.json" "$out/manifest.used.json"
 if "$cli" convert-grok1 --manifest "$root/input.json" --output-root "$out" \
-    --dry-run --emit-receipt > "$root/conversion.log" 2>&1; then exit 1; fi
-grep -q 'cannot replace mounted output.*manifest.used.json' "$root/conversion.log"
+    --dry-run --emit-receipt > "$log" 2>&1; then exit 1; fi
+grep -q 'cannot replace mounted output.*manifest.used.json' "$log"
 cmp "$3" "$root/input.json"
+umount "$out/manifest.used.json"
+
+cp "$3" "$out/manifest.used.json"
+mount --bind "$out/manifest.used.json" "$root/input.json"
+if "$cli" convert-grok1 --manifest "$root/input.json" --output-root "$out" \
+    --dry-run --emit-receipt > "$log" 2>&1; then exit 1; fi
+grep -q 'input manifest aliases the manifest copy' "$log"
+cmp "$3" "$out/manifest.used.json"
+umount "$root/input.json"
+
+mkdir "$root/alias"
+mount --bind "$out" "$root/alias"
+cp "$3" "$out/warnings.json"
+if "$cli" convert-grok1 --manifest "$root/alias/warnings.json" --output-root "$out" \
+    --dry-run > "$log" 2>&1; then exit 1; fi
+grep -q 'input manifest aliases the metadata output' "$log"
+cmp "$3" "$out/warnings.json"
 "#;
 
 fn check_mounted_rerun(root: &std::path::Path) {
