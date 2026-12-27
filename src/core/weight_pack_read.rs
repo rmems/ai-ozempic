@@ -805,4 +805,44 @@ mod tests {
         assert!(err.contains("threshold"), "got: {err}");
         let _ = std::fs::remove_file(&path);
     }
+
+    #[test]
+    fn verifier_distinguishes_bad_header_truncated_payload_and_padding() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("weights.goz1");
+        make_v1_pack(&path);
+        let bytes = std::fs::read(&path).unwrap();
+        let start = verify_pack_file(&path).unwrap().data_section_start as usize;
+        let mut bad_magic = bytes.clone();
+        bad_magic[0] ^= 1;
+        for (corrupt, expected) in [
+            (bad_magic, "magic"),
+            (bytes[..start + 1].to_vec(), "blob end"),
+            (bytes[..start + 2].to_vec(), "declared tensor payloads"),
+        ] {
+            std::fs::write(&path, corrupt).unwrap();
+            let error = verify_pack_file(&path).unwrap_err();
+            assert!(
+                error.to_string().to_lowercase().contains(expected),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn metadata_reader_checks_value_types_and_string_encoding() {
+        let mut data = &42u32.to_le_bytes()[..];
+        skip_meta_value(&mut data, META_U32).unwrap();
+        assert!(data.is_empty());
+        let error = skip_meta_value(&mut data, u32::MAX).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("unsupported metadata value type")
+        );
+        let mut invalid = 1u64.to_le_bytes().to_vec();
+        invalid.push(0xff);
+        let error = read_str(&mut invalid.as_slice()).unwrap_err();
+        assert!(error.to_string().contains("invalid utf8"));
+    }
 }

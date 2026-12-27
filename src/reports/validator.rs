@@ -1,6 +1,6 @@
 use crate::core::stream::GROK1_EXPERT_COUNT;
-use crate::error::AiOzempicError;
-use crate::reports::schema::ArtifactIR;
+use crate::error::{AiOzempicError, Result};
+use crate::reports::schema::{ArtifactIR, ExpertBlock, RouterEntry, SaaqCritical};
 use crate::types::{
     GROK1_HIDDEN_DIM, GROK1_TENSOR_F32, GROK1_TENSOR_INT8, GROK1_TENSOR_QUANT, GROK1_TENSOR_TOTAL,
     GROK1_TENSOR_TOTAL_BYTES, GROK1_TENSOR_TOTAL_ELEMENTS,
@@ -24,7 +24,16 @@ const CRITICAL_ROUTER_RISK_THRESHOLD: f64 = 0.5;
 /// This module still does not read checkpoint payloads. A green result with a
 /// scan means the catalog's derived totals match the spec, not that pickle
 /// bytes on disk were re-parsed here.
-pub fn validate_ir(ir: &ArtifactIR) -> Result<(), AiOzempicError> {
+pub fn validate_ir(ir: &ArtifactIR) -> Result<()> {
+    validate_dimensions(ir)?;
+    validate_totals(ir)?;
+    validate_inventory_kinds(ir)?;
+    validate_routers(ir)?;
+    validate_expert_blocks(ir)?;
+    validate_readiness(ir)
+}
+
+fn validate_dimensions(ir: &ArtifactIR) -> Result<()> {
     if ir.hyperparameters.d_model != GROK1_HIDDEN_DIM {
         return Err(AiOzempicError::ArtifactValidation(format!(
             "d_model mismatch: expected {}, got {}",
@@ -38,7 +47,10 @@ pub fn validate_ir(ir: &ArtifactIR) -> Result<(), AiOzempicError> {
         )));
     }
 
-    // 1. Tensor inventory totals (strict Grok-1 baseline + internal consistency).
+    Ok(())
+}
+
+fn validate_totals(ir: &ArtifactIR) -> Result<()> {
     let sum_f32_int8 = ir
         .totals
         .f32_tensors
@@ -54,42 +66,41 @@ pub fn validate_ir(ir: &ArtifactIR) -> Result<(), AiOzempicError> {
             ir.totals.f32_tensors, ir.totals.int8_tensors, sum_f32_int8, ir.totals.total
         )));
     }
-    if ir.totals.total != GROK1_TENSOR_TOTAL {
+    let totals = &ir.totals;
+    check_count("Total tensors", GROK1_TENSOR_TOTAL, totals.total)?;
+    check_count("f32 tensor count", GROK1_TENSOR_F32, totals.f32_tensors)?;
+    check_count("int8 tensor count", GROK1_TENSOR_INT8, totals.int8_tensors)?;
+    check_count(
+        "quant tensor count",
+        GROK1_TENSOR_QUANT,
+        totals.quant_tensors,
+    )?;
+    check_count(
+        "total element count",
+        GROK1_TENSOR_TOTAL_ELEMENTS,
+        totals.total_elements,
+    )?;
+    check_count(
+        "total byte count",
+        GROK1_TENSOR_TOTAL_BYTES,
+        totals.total_bytes,
+    )
+}
+
+fn check_count<T: PartialEq + std::fmt::Display>(
+    label: &str,
+    expected: T,
+    actual: T,
+) -> Result<()> {
+    if actual != expected {
         return Err(AiOzempicError::ArtifactValidation(format!(
-            "Total tensors mismatch: expected {}, got {}",
-            GROK1_TENSOR_TOTAL, ir.totals.total
+            "{label} mismatch: expected {expected}, got {actual}"
         )));
     }
-    if ir.totals.f32_tensors != GROK1_TENSOR_F32 {
-        return Err(AiOzempicError::ArtifactValidation(format!(
-            "f32 tensor count mismatch: expected {}, got {}",
-            GROK1_TENSOR_F32, ir.totals.f32_tensors
-        )));
-    }
-    if ir.totals.int8_tensors != GROK1_TENSOR_INT8 {
-        return Err(AiOzempicError::ArtifactValidation(format!(
-            "int8 tensor count mismatch: expected {}, got {}",
-            GROK1_TENSOR_INT8, ir.totals.int8_tensors
-        )));
-    }
-    if ir.totals.quant_tensors != GROK1_TENSOR_QUANT {
-        return Err(AiOzempicError::ArtifactValidation(format!(
-            "quant tensor count mismatch: expected {}, got {}",
-            GROK1_TENSOR_QUANT, ir.totals.quant_tensors
-        )));
-    }
-    if ir.totals.total_elements != GROK1_TENSOR_TOTAL_ELEMENTS {
-        return Err(AiOzempicError::ArtifactValidation(format!(
-            "total element count mismatch: expected {}, got {}",
-            GROK1_TENSOR_TOTAL_ELEMENTS, ir.totals.total_elements
-        )));
-    }
-    if ir.totals.total_bytes != GROK1_TENSOR_TOTAL_BYTES {
-        return Err(AiOzempicError::ArtifactValidation(format!(
-            "total byte count mismatch: expected {}, got {}",
-            GROK1_TENSOR_TOTAL_BYTES, ir.totals.total_bytes
-        )));
-    }
+    Ok(())
+}
+
+fn validate_inventory_kinds(ir: &ArtifactIR) -> Result<()> {
     if ir.inventory_kinds.iter().any(|kind| kind.kind == "unknown") {
         return Err(AiOzempicError::ArtifactValidation(
             "Inventory kind counts must not include unknown after xai-dissect schema v2 attention classification".to_string(),
@@ -103,7 +114,10 @@ pub fn validate_ir(ir: &ArtifactIR) -> Result<(), AiOzempicError> {
         }
     }
 
-    // 2. Routing Detection Rules & Invariants
+    Ok(())
+}
+
+fn validate_routers(ir: &ArtifactIR) -> Result<()> {
     if ir.hyperparameters.n_blocks != crate::core::stream::GROK1_BLOCK_COUNT as usize {
         return Err(AiOzempicError::ArtifactValidation(format!(
             "n_blocks mismatch: expected {}, got {}",
@@ -134,45 +148,52 @@ pub fn validate_ir(ir: &ArtifactIR) -> Result<(), AiOzempicError> {
             )));
         }
 
-        let expected_router_shape = (ir.hyperparameters.d_model, ir.hyperparameters.n_experts);
-        if router.shape != expected_router_shape {
-            return Err(AiOzempicError::ArtifactValidation(format!(
-                "Invalid router shape for block {}: expected {:?}, got {:?}",
-                router.block, expected_router_shape, router.shape
-            )));
-        }
+        validate_router(ir, router)?;
+    }
+    Ok(())
+}
 
-        if router.experts != ir.hyperparameters.n_experts {
-            return Err(AiOzempicError::ArtifactValidation(format!(
-                "Invalid router experts count for block {}: expected {}, got {}",
-                router.block, ir.hyperparameters.n_experts, router.experts
-            )));
-        }
-
-        if router.orientation != "d_model_to_experts" {
-            return Err(AiOzempicError::ArtifactValidation(format!(
-                "Invalid router orientation for block {}: expected d_model_to_experts, got {}",
-                router.block, router.orientation
-            )));
-        }
-
-        if router.slot != 11 {
-            return Err(AiOzempicError::ArtifactValidation(format!(
-                "Invalid router slot for block {}: expected 11, got {}",
-                router.block, router.slot
-            )));
-        }
-
-        let expected_name = format!("block_{:03}.routing_slot_11", router.block);
-        if router.structural_name != expected_name {
-            return Err(AiOzempicError::ArtifactValidation(format!(
-                "Invalid router structural name for block {}: expected {}, got {}",
-                router.block, expected_name, router.structural_name
-            )));
-        }
+fn validate_router(ir: &ArtifactIR, router: &RouterEntry) -> Result<()> {
+    let expected_router_shape = (ir.hyperparameters.d_model, ir.hyperparameters.n_experts);
+    if router.shape != expected_router_shape {
+        return Err(AiOzempicError::ArtifactValidation(format!(
+            "Invalid router shape for block {}: expected {:?}, got {:?}",
+            router.block, expected_router_shape, router.shape
+        )));
     }
 
-    // 3. Expert Detection Rules & Invariants
+    if router.experts != ir.hyperparameters.n_experts {
+        return Err(AiOzempicError::ArtifactValidation(format!(
+            "Invalid router experts count for block {}: expected {}, got {}",
+            router.block, ir.hyperparameters.n_experts, router.experts
+        )));
+    }
+
+    if router.orientation != "d_model_to_experts" {
+        return Err(AiOzempicError::ArtifactValidation(format!(
+            "Invalid router orientation for block {}: expected d_model_to_experts, got {}",
+            router.block, router.orientation
+        )));
+    }
+
+    if router.slot != 11 {
+        return Err(AiOzempicError::ArtifactValidation(format!(
+            "Invalid router slot for block {}: expected 11, got {}",
+            router.block, router.slot
+        )));
+    }
+
+    let expected_name = format!("block_{:03}.routing_slot_11", router.block);
+    if router.structural_name != expected_name {
+        return Err(AiOzempicError::ArtifactValidation(format!(
+            "Invalid router structural name for block {}: expected {}, got {}",
+            router.block, expected_name, router.structural_name
+        )));
+    }
+    Ok(())
+}
+
+fn validate_expert_blocks(ir: &ArtifactIR) -> Result<()> {
     if ir.expert_blocks.len() != ir.hyperparameters.n_blocks {
         return Err(AiOzempicError::ArtifactValidation(format!(
             "Expert block count mismatch: expected {}, got {}",
@@ -197,47 +218,67 @@ pub fn validate_ir(ir: &ArtifactIR) -> Result<(), AiOzempicError> {
                 block.block
             )));
         }
-        if block.expert_tensors != 3 {
-            return Err(AiOzempicError::ArtifactValidation(format!(
-                "Invalid expert tensors count for block {}: expected 3, got {}",
-                block.block, block.expert_tensors
-            )));
-        }
+        validate_expert_block(ir, block, &expected_expert_shapes)?;
+    }
+    Ok(())
+}
 
-        if block.experts != ir.hyperparameters.n_experts {
-            return Err(AiOzempicError::ArtifactValidation(format!(
-                "Invalid expert count for block {}: expected {}, got {}",
-                block.block, ir.hyperparameters.n_experts, block.experts
-            )));
-        }
-
-        if block.slots != vec![0, 1, 2] {
-            return Err(AiOzempicError::ArtifactValidation(format!(
-                "Invalid expert slots for block {}: expected [0, 1, 2], got {:?}",
-                block.block, block.slots
-            )));
-        }
-
-        if block.shapes.len() != expected_expert_shapes.len() {
-            return Err(AiOzempicError::ArtifactValidation(format!(
-                "Invalid expert shape count for block {}: expected {}, got {}",
-                block.block,
-                expected_expert_shapes.len(),
-                block.shapes.len()
-            )));
-        }
-
-        for (i, shape) in block.shapes.iter().enumerate() {
-            if shape != &expected_expert_shapes[i] {
-                return Err(AiOzempicError::ArtifactValidation(format!(
-                    "Invalid expert shape for block {}, slot {}: expected {}, got {}",
-                    block.block, i, expected_expert_shapes[i], shape
-                )));
-            }
-        }
+fn validate_expert_block(
+    ir: &ArtifactIR,
+    block: &ExpertBlock,
+    expected_expert_shapes: &[String],
+) -> Result<()> {
+    if block.expert_tensors != 3 {
+        return Err(AiOzempicError::ArtifactValidation(format!(
+            "Invalid expert tensors count for block {}: expected 3, got {}",
+            block.block, block.expert_tensors
+        )));
     }
 
-    // 4. SAAQ Readiness Criticality
+    if block.experts != ir.hyperparameters.n_experts {
+        return Err(AiOzempicError::ArtifactValidation(format!(
+            "Invalid expert count for block {}: expected {}, got {}",
+            block.block, ir.hyperparameters.n_experts, block.experts
+        )));
+    }
+
+    if block.slots != [0, 1, 2] {
+        return Err(AiOzempicError::ArtifactValidation(format!(
+            "Invalid expert slots for block {}: expected [0, 1, 2], got {:?}",
+            block.block, block.slots
+        )));
+    }
+
+    if block.shapes.len() != expected_expert_shapes.len() {
+        return Err(AiOzempicError::ArtifactValidation(format!(
+            "Invalid expert shape count for block {}: expected {}, got {}",
+            block.block,
+            expected_expert_shapes.len(),
+            block.shapes.len()
+        )));
+    }
+
+    for (i, shape) in block.shapes.iter().enumerate() {
+        if shape != &expected_expert_shapes[i] {
+            return Err(AiOzempicError::ArtifactValidation(format!(
+                "Invalid expert shape for block {}, slot {}: expected {}, got {}",
+                block.block, i, expected_expert_shapes[i], shape
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn critical_router_block(c: &SaaqCritical, n_blocks: usize) -> Option<usize> {
+    let (prefix, _) = c.tensor.strip_prefix("block_")?.split_once('.')?;
+    let block = prefix.parse::<usize>().ok()?;
+    (block < n_blocks
+        && c.tensor.ends_with("slot_11.router")
+        && c.risk > CRITICAL_ROUTER_RISK_THRESHOLD)
+        .then_some(block)
+}
+
+fn validate_readiness(ir: &ArtifactIR) -> Result<()> {
     let has_token_embedding_target = ir
         .saaq_targets
         .iter()
@@ -248,21 +289,11 @@ pub fn validate_ir(ir: &ArtifactIR) -> Result<(), AiOzempicError> {
         ));
     }
 
-    let mut critical_router_blocks = HashSet::new();
-    for c in &ir.saaq_critical {
-        if let Some(block_str) = c
-            .tensor
-            .strip_prefix("block_")
-            .and_then(|s| s.split_once('.'))
-            .map(|(prefix, _)| prefix)
-            && let Ok(block) = block_str.parse::<usize>()
-            && block < ir.hyperparameters.n_blocks
-            && c.tensor.ends_with("slot_11.router")
-            && c.risk > CRITICAL_ROUTER_RISK_THRESHOLD
-        {
-            critical_router_blocks.insert(block);
-        }
-    }
+    let critical_router_blocks: HashSet<_> = ir
+        .saaq_critical
+        .iter()
+        .filter_map(|c| critical_router_block(c, ir.hyperparameters.n_blocks))
+        .collect();
 
     if critical_router_blocks.len() != ir.hyperparameters.n_blocks {
         return Err(AiOzempicError::ArtifactValidation(format!(

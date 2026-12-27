@@ -70,3 +70,39 @@ fn non_utf8_primary_manifest_is_used_and_protected() {
     }
     assert_eq!(std::fs::read(&manifest).unwrap(), b"invalid manifest JSON");
 }
+
+#[test]
+fn renamed_router_api_reports_bad_shapes_and_expert_indices() {
+    use ai_ozempic::{OzempicMoE, error::AiOzempicError};
+    let mut router = OzempicMoE::new(2, 1, 3);
+    assert!(matches!(
+        router.set_expert_weights(2, vec![0.; 3]),
+        Err(AiOzempicError::ExpertOutOfRange {
+            index: 2,
+            num_experts: 2
+        })
+    ));
+    assert!(matches!(
+        router.set_expert_weights(0, vec![1.]),
+        Err(AiOzempicError::DimensionMismatch {
+            expected: 3,
+            got: 1
+        })
+    ));
+    assert!(matches!(
+        router.route(&[]),
+        Err(AiOzempicError::DimensionMismatch {
+            expected: 3,
+            got: 0
+        })
+    ));
+    assert!(matches!(
+        router.load_gates_from_fp16_stacked_experts(&[0; 6]),
+        Err(AiOzempicError::DimensionMismatch {
+            expected: 12,
+            got: 6
+        })
+    ));
+    router.set_expert_weights(1, vec![1., 0., 0.]).unwrap();
+    assert_eq!(router.route(&[1., 0., 0.]).unwrap().0, vec![1]);
+}
