@@ -1,12 +1,18 @@
 #![cfg(all(target_os = "linux", feature = "cli"))]
 
+use std::fs;
 use std::process::Command;
 
-/// Requires util-linux and unprivileged user namespaces. The bind mount lives
-/// only in the child namespace and disappears when the child exits.
-#[test]
-fn smoke_rejects_same_filesystem_bind_mount_before_cleanup() {
-    let root = tempfile::tempdir().unwrap();
+const CLI: &str = env!(concat!("CARGO_BIN_EXE_", env!("CARGO_PKG_NAME")));
+const MANIFEST: &str = "dissect/grok-1/baseline.json";
+
+fn namespace_unavailable(stderr: &str) -> bool {
+    stderr.starts_with("unshare: unshare failed: Operation not permitted")
+        || stderr.starts_with("unshare: write failed /proc/self/uid_map: Operation not permitted")
+        || stderr.starts_with("unshare: write failed /proc/self/gid_map: Operation not permitted")
+}
+
+fn check_mounted_rerun(root: &std::path::Path) {
     let output = Command::new("unshare")
         .args([
             "--user",
@@ -23,23 +29,16 @@ fn smoke_rejects_same_filesystem_bind_mount_before_cleanup() {
             cli=$1
             root=$2
             out="$root/bundle"
-            smoke() {
-                "$cli" smoke-grok1 --manifest dissect/grok-1/baseline.json --output-root "$out" \
-                    --block "$1" --dry-run --emit-receipt
-            }
-            smoke 0
-            cp "$out/smoke.summary.md" "$root/copy"
-            cp "$out/smoke.receipt.json" "$root/receipt"
             mount --bind "$root/copy" "$out/smoke.summary.md" || exit 77
-            if smoke 1 > "$root/log" 2>&1; then exit 1; fi
+            if "$cli" smoke-grok1 --manifest "$3" --output-root "$out" \
+                --block 1 --dry-run --emit-receipt > "$root/log" 2>&1; then exit 1; fi
             grep -q 'cannot replace mounted output' "$root/log"
-            cmp "$root/receipt" "$out/smoke.receipt.json"
-            "$cli" verify-artifact-receipt --receipt "$out/smoke.receipt.json"
         "#,
             "receipt-mount",
         ])
-        .arg(env!(concat!("CARGO_BIN_EXE_", env!("CARGO_PKG_NAME"))))
-        .arg(root.path())
+        .arg(CLI)
+        .arg(root)
+        .arg(MANIFEST)
         .env("LC_ALL", "C")
         .output();
     let output = match output {
@@ -47,11 +46,50 @@ fn smoke_rejects_same_filesystem_bind_mount_before_cleanup() {
         result => result.unwrap(),
     };
     let stderr = String::from_utf8_lossy(&output.stderr);
-    if output.status.code() == Some(77)
-        || stderr.starts_with("unshare: unshare failed: Operation not permitted")
-    {
+    if output.status.code() == Some(77) || namespace_unavailable(&stderr) {
         eprintln!("mount namespace unavailable: {stderr}");
         return;
     }
     assert!(output.status.success(), "{stderr}");
+}
+
+/// Always generate and verify a real bundle. Exercise the bind mount inside
+/// a private child namespace where the host allows unprivileged mounts.
+#[test]
+fn smoke_rejects_same_filesystem_bind_mount_before_cleanup() {
+    let root = tempfile::tempdir().unwrap();
+    let out = root.path().join("bundle");
+    let created = Command::new(CLI)
+        .args(["smoke-grok1", "--manifest", MANIFEST, "--output-root"])
+        .arg(&out)
+        .args(["--block", "0", "--dry-run", "--emit-receipt"])
+        .status()
+        .unwrap();
+    assert!(created.success());
+    let summary = out.join("smoke.summary.md");
+    let receipt = out.join("smoke.receipt.json");
+    let original = fs::read(&receipt).unwrap();
+    let saved = fs::read(&summary).unwrap();
+    fs::write(root.path().join("copy"), &saved).unwrap();
+
+    check_mounted_rerun(root.path());
+
+    assert_eq!(fs::read(&receipt).unwrap(), original);
+    assert_eq!(fs::read(&summary).unwrap(), saved);
+    let verified = Command::new(CLI)
+        .args(["verify-artifact-receipt", "--receipt"])
+        .arg(receipt)
+        .status()
+        .unwrap();
+    assert!(verified.success());
+}
+
+#[test]
+fn restricted_runner_only_skips_known_namespace_setup_errors() {
+    assert!(namespace_unavailable(
+        "unshare: write failed /proc/self/uid_map: Operation not permitted"
+    ));
+    assert!(!namespace_unavailable(
+        "smoke-grok1: Operation not permitted"
+    ));
 }
