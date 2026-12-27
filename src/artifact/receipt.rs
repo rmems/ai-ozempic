@@ -269,13 +269,22 @@ pub(super) fn check_previous_outputs(
     // A plain Unix rerun can update a writable summary even when the
     // directory does not permit creating or removing entries.
     let in_place = cfg!(unix) && !emit_receipt && receipt.is_none();
-    let mut summary = check_previous(summary_path, in_place, recognize_summary)?;
-    let writer = if in_place && summary.take().is_some() {
-        Some(fs::OpenOptions::new().write(true).open(summary_path)?)
-    } else {
-        None
-    };
+    let (summary, writer) = prepare_summary(summary_path, in_place, recognize_summary)?;
     Ok((OutputPermissions { summary, receipt }, writer))
+}
+
+fn prepare_summary(
+    path: &Path,
+    in_place: bool,
+    recognize: impl FnOnce(&Path) -> Result<()>,
+) -> Result<(Option<fs::Permissions>, Option<fs::File>)> {
+    let permissions = check_previous(path, in_place, recognize)?;
+    if in_place && permissions.is_some() {
+        let file = fs::OpenOptions::new().write(true).open(path)?;
+        // Keep the original directory entry out of the removal list.
+        return Ok((None, Some(file)));
+    }
+    Ok((permissions, None))
 }
 
 pub(super) fn clear_previous_output(
