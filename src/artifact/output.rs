@@ -5,9 +5,10 @@ use super::{
     plan_fingerprint_map, receipt, reject_manifest_alias, smoke_summary, write_json,
 };
 use std::fs;
-use std::io::Write;
+use std::io::{Seek, Write};
 use std::path::{Path, PathBuf};
 
+const INCOMPLETE: &[u8] = b"ai-ozempic: metadata publication incomplete\n";
 const MANIFEST_COPY: &str = "manifest.used.json";
 
 pub(super) struct Outputs {
@@ -94,6 +95,9 @@ impl Outputs {
             .then(|| prepare_copy(manifest, &root.join(MANIFEST_COPY)))
             .transpose()?;
         let permissions = invalidate_then_publish(copy, || {
+            if let Some(file) = &writer {
+                mark_incomplete(file)?;
+            }
             receipt::clear_previous_output(previous, &receipt_path, &summary_path, &index_file)
         })?;
         self.write_metadata(root, index, warnings)?;
@@ -248,6 +252,15 @@ fn check_destination(path: &Path, manifest: &Path, emit_receipt: bool) -> Result
     }
 }
 
+// Without directory write access we cannot unlink a prior PASS summary.
+// Record an explicit retry state before changing any of the bundle files.
+pub(super) fn mark_incomplete(mut file: &fs::File) -> Result<()> {
+    file.write_all(INCOMPLETE)?;
+    file.set_len(INCOMPLETE.len() as u64)?;
+    file.rewind()?;
+    Ok(())
+}
+
 fn recognize_previous_summary(
     path: &Path,
     index_path: &Path,
@@ -256,6 +269,9 @@ fn recognize_previous_summary(
     render: fn(&ArtifactIndex) -> String,
 ) -> Result<()> {
     let existing = fs::read(path)?;
+    if existing == INCOMPLETE {
+        return Ok(());
+    }
     let matches_summary = match read_previous_index(index_path)? {
         Some(index) => existing == render(&index).as_bytes(),
         None => existing == incoming_summary.as_bytes(),

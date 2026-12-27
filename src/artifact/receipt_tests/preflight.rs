@@ -492,11 +492,31 @@ fn plain_smoke_reuses_summary_in_a_nonwritable_directory() {
     let before = fs::metadata(&summary).unwrap();
     let original = fs::metadata(dir.path()).unwrap().permissions();
     fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
+    let restricted = tempfile::NamedTempFile::new_in(dir.path()).is_err();
     let rerun = run(1);
     fs::set_permissions(dir.path(), original).unwrap();
     assert_eq!(
         fs::read_to_string(&summary).unwrap(),
         smoke_summary(&rerun.unwrap())
     );
-    assert_eq!(fs::metadata(summary).unwrap().ino(), before.ino());
+    if restricted {
+        assert_eq!(fs::metadata(&summary).unwrap().ino(), before.ino());
+    }
+
+    if restricted {
+        let mode = fs::metadata(dir.path()).unwrap().permissions();
+        fs::remove_file(dir.path().join("smoke.warnings.json")).unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
+        let interrupted = run(2);
+        fs::set_permissions(dir.path(), mode).unwrap();
+        assert!(interrupted.is_err());
+    } else {
+        // Elevated runners can still create files in a 0555 directory.
+        let file = fs::OpenOptions::new().write(true).open(&summary).unwrap();
+        output::mark_incomplete(&file).unwrap();
+        fs::write(dir.path().join("smoke.index.json"), b"{").unwrap();
+    }
+    assert!(!fs::read_to_string(&summary).unwrap().contains("PASS"));
+    let retry = run(2).unwrap();
+    assert_eq!(fs::read_to_string(summary).unwrap(), smoke_summary(&retry));
 }
