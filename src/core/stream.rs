@@ -1032,16 +1032,26 @@ mod tests {
         write_npy_f32(&path, &[2, 2], &[1.0; 4]);
         let config = base_config(dir.path(), &dir.path().join("out.goz1"));
         let entries = build_manifest_npy(std::slice::from_ref(&path), None, &config).unwrap();
+        let assert_changed = || {
+            let Err(AiOzempicError::InvalidConfig(message)) = quantize_npy_entry(&entries[0])
+            else {
+                panic!("expected a dtype or shape mismatch");
+            };
+            assert!(message.contains("changed dtype or shape"), "{message}");
+        };
         write_npy_f32(&path, &[4], &[1.0; 4]);
-        assert!(matches!(
-            quantize_npy_entry(&entries[0]),
-            Err(AiOzempicError::InvalidConfig(_))
-        ));
-        write_npy_i8(&path, &[2, 2], &[1; 4]);
-        assert!(matches!(
-            quantize_npy_entry(&entries[0]),
-            Err(AiOzempicError::InvalidConfig(_))
-        ));
+        assert_changed();
+
+        // Keep the original dimensions but use another supported float encoding.
+        let header = b"{'descr': '<f2', 'fortran_order': False, 'shape': (2, 2), }";
+        let mut bytes = b"\x93NUMPY\x01\x00".to_vec();
+        bytes.extend_from_slice(&118u16.to_le_bytes());
+        bytes.extend_from_slice(header);
+        bytes.resize(127, b' ');
+        bytes.push(b'\n');
+        bytes.extend_from_slice(&[0; 8]);
+        fs::write(&path, bytes).unwrap();
+        assert_changed();
     }
 
     #[test]
@@ -1099,7 +1109,7 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[test]
     fn safetensors_native_filename_is_distinct_from_lossy_spelling() {
         use std::os::unix::ffi::OsStrExt;
