@@ -278,6 +278,9 @@ fn prepare_summary(
     in_place: bool,
     recognize: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<(Option<fs::Permissions>, Option<fs::File>)> {
+    let in_place = in_place
+        && tempfile::NamedTempFile::new_in(path.parent().expect("summary directory"))
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied);
     let permissions = check_previous(path, in_place, recognize)?;
     if in_place && permissions.is_some() {
         let file = fs::OpenOptions::new().write(true).open(path)?;
