@@ -266,6 +266,10 @@ fn recognize_previous_summary(
     render: fn(&ArtifactIndex) -> String,
 ) -> Result<()> {
     let existing = fs::read(path)?;
+    // An exact marker is self-identifying even if the index is write-only.
+    if existing == INCOMPLETE {
+        return Ok(());
+    }
     let previous = read_previous_index(index_path)?.map(|index| render(&index));
     let expected = previous.as_deref().unwrap_or(incoming_summary);
     if !recognized_bytes(&existing, expected.as_bytes())
@@ -385,14 +389,7 @@ impl Summary {
 
     fn publish(self, path: &Path, text: &[u8]) -> Result<()> {
         match self {
-            Self::InPlace(mut file) => {
-                // Keep the marker until the entire body has been written.
-                let (header, body) = text.split_at(INCOMPLETE.len());
-                file.seek(std::io::SeekFrom::Start(INCOMPLETE.len() as u64))?;
-                file.write_all(body)?;
-                file.rewind()?;
-                file.write_all(header)?;
-            }
+            Self::InPlace(file) => write_in_place(file, text)?,
             Self::Staged(mut staged) => {
                 staged.write_all(text)?;
                 staged.persist(path).map_err(|error| error.error)?;
@@ -400,6 +397,15 @@ impl Summary {
         }
         Ok(())
     }
+}
+
+// Keep the marker until the entire body has been written.
+pub(super) fn write_in_place(mut file: impl Write + Seek, text: &[u8]) -> std::io::Result<()> {
+    let (header, body) = text.split_at(INCOMPLETE.len());
+    file.seek(std::io::SeekFrom::Start(INCOMPLETE.len() as u64))?;
+    file.write_all(body)?;
+    file.rewind()?;
+    file.write_all(header)
 }
 
 fn finish_metadata_outputs(
