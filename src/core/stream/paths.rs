@@ -44,37 +44,41 @@ fn directory_only(path: &Path) -> bool {
     bytes.ends_with(b"/") || bytes.ends_with(b"/.")
 }
 
-fn same_key(a: &Path, b: &Path) -> bool {
+fn same_key(a: &Path, b: &Path) -> std::io::Result<bool> {
     if a.as_os_str() == b.as_os_str() {
-        return true;
+        return Ok(true);
     }
     #[cfg(unix)]
     if directory_only(a) || directory_only(b) {
-        return false;
+        return Ok(false);
     }
     let Some((left, right)) = a.file_name().zip(b.file_name()) else {
-        return false;
+        return Ok(false);
     };
     if left.is_ascii() && right.is_ascii() && !left.eq_ignore_ascii_case(right) {
-        return false;
+        return Ok(false);
     }
     missing_alias(a, b, left, right)
 }
 
-fn missing_alias(a: &Path, b: &Path, left: &std::ffi::OsStr, right: &std::ffi::OsStr) -> bool {
+fn missing_alias(
+    a: &Path,
+    b: &Path,
+    left: &std::ffi::OsStr,
+    right: &std::ffi::OsStr,
+) -> std::io::Result<bool> {
     // Existing paths are checked by file ID. Ask the actual destination
     // directory how it compares ambiguous missing names, including Unicode.
     if a.exists() || b.exists() {
-        return false;
+        return Ok(false);
     }
     let Some((parent, root)) = a.parent().zip(b.parent()) else {
-        return false;
+        return Ok(false);
     };
     if parent != root && !same_inode_if_both_exist(parent, root) {
-        return false;
+        return Ok(false);
     }
-    // If the filesystem cannot answer, conservatively reserve the name.
-    probe_names(root, left, right).unwrap_or(true)
+    probe_names(root, left, right)
 }
 
 fn probe_names(
@@ -82,13 +86,10 @@ fn probe_names(
     left: &std::ffi::OsStr,
     right: &std::ffi::OsStr,
 ) -> std::io::Result<bool> {
-    let probe = tempfile::Builder::new().suffix(left).tempfile_in(root)?;
-    let name = probe.path().file_name().expect("temporary file name");
-    let prefix = &name.as_encoded_bytes()[..name.len() - left.len()];
-    let mut alternate =
-        std::ffi::OsString::from(std::str::from_utf8(prefix).map_err(std::io::Error::other)?);
-    alternate.push(right);
-    let matches = root.join(alternate).try_exists()?;
+    // Preserve both complete leaf names, including at the component length limit.
+    let probe = tempfile::tempdir_in(root)?;
+    std::fs::File::create_new(probe.path().join(left))?;
+    let matches = probe.path().join(right).try_exists()?;
     probe.close()?;
     Ok(matches)
 }
@@ -97,11 +98,8 @@ fn probe_names(
 ///
 /// Pathname equality alone misses hard-linked aliases on Unix: two distinct
 /// paths can share an inode, and `File::create` would truncate the shared data.
-fn same_file_identity(a: &Path, b: &Path) -> bool {
-    if same_key(&path_key(a), &path_key(b)) {
-        return true;
-    }
-    same_inode_if_both_exist(a, b)
+fn same_file_identity(a: &Path, b: &Path) -> std::io::Result<bool> {
+    Ok(same_key(&path_key(a), &path_key(b))? || same_inode_if_both_exist(a, b))
 }
 
 #[cfg(unix)]
@@ -126,7 +124,7 @@ fn same_inode_if_both_exist(_a: &Path, _b: &Path) -> bool {
 }
 
 fn reject_manifest_collision(output: &Path, manifest: &Path) -> Result<()> {
-    if same_file_identity(manifest, output) {
+    if same_file_identity(manifest, output)? {
         return Err(AiOzempicError::InvalidConfig(format!(
             "--output collides with classification manifest ({}); refuse to overwrite",
             manifest.display()
@@ -139,7 +137,7 @@ pub(super) fn reject_input_weight_collisions(inputs: &[PathBuf], output: &Path) 
     let key = path_key(output);
     let exists = output.try_exists()?;
     for path in inputs {
-        if same_key(&path_key(path), &key) || (exists && same_inode_if_both_exist(path, output)) {
+        if same_key(&path_key(path), &key)? || (exists && same_inode_if_both_exist(path, output)) {
             return Err(AiOzempicError::InvalidConfig(format!(
                 "--output collides with input weight file {}; refuse to truncate quantization input",
                 path.display()
@@ -161,7 +159,7 @@ pub fn reject_manifest_collisions(output: &Path, manifest: Option<&Path>) -> Res
     // Reserve inactive paths before the first write too, so subsequent
     // runs cannot mistake a prior output for a fallback manifest.
     for backup in configured {
-        if same_file_identity(&backup, output) {
+        if same_file_identity(&backup, output)? {
             return Err(AiOzempicError::InvalidConfig(format!(
                 "--output collides with a configured fallback manifest ({})",
                 backup.display()
@@ -185,12 +183,23 @@ mod tests {
         ] {
             let configured = dir.path().join(left);
             let output = dir.path().join(right);
-            let reserved = reject_manifest_collision(&output, &configured).is_err();
+            let reserved = same_file_identity(&output, &configured).unwrap();
             assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
             fs::write(&configured, b"manifest").unwrap();
             assert_eq!(reserved, output.try_exists().unwrap());
             fs::remove_file(&configured).unwrap();
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn compare_maximum_length_leaves_without_extending_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let left = dir.path().join("a".repeat(255));
+        let right = dir.path().join("A".repeat(255));
+        let reserved = same_file_identity(&left, &right).unwrap();
+        fs::write(&left, b"sentinel").unwrap();
+        assert_eq!(reserved, right.try_exists().unwrap());
     }
 
     #[cfg(unix)]
@@ -204,10 +213,7 @@ mod tests {
                 .unwrap();
         }
         std::os::unix::fs::symlink("real/../real/out.goz1", root.join("link39")).unwrap();
-        assert!(same_file_identity(
-            &root.join("link0"),
-            &root.join("real/out.goz1")
-        ));
+        assert!(same_file_identity(&root.join("link0"), &root.join("real/out.goz1")).unwrap());
     }
 
     #[test]
@@ -216,7 +222,7 @@ mod tests {
         let dir = temp.path();
         let a = dir.join("w.npy");
         fs::write(&a, b"x").unwrap();
-        assert!(same_file_identity(&a, &a));
+        assert!(same_file_identity(&a, &a).unwrap());
     }
 
     #[cfg(any(unix, windows))]
@@ -243,8 +249,8 @@ mod tests {
         }
         let other = dir.join("other.npy");
         fs::write(&other, b"payload").unwrap();
-        assert!(!same_file_identity(&weight, &other));
-        assert!(same_file_identity(&weight, &alias));
+        assert!(!same_file_identity(&weight, &other).unwrap());
+        assert!(same_file_identity(&weight, &alias).unwrap());
         let err = reject_input_weight_collisions(&[weight], &alias).unwrap_err();
         assert!(
             err.to_string().contains("collides"),
