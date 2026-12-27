@@ -6,6 +6,8 @@
 
 This crate turns heavyweight MoE checkpoints into a spiking-friendly representation using a ternary SNN encoding and FP16 conversion or passthrough where routing-critical tensors must stay protected from ternary quantization. **Grok-1 is the reference family**; the planner and alignment engine are reusable—see [`docs/adding-a-model.md`](docs/adding-a-model.md). Reusable CUDA kernels live in [`myelin-accelerator`](https://github.com/Limen-Neural/myelin-accelerator). `BackendKernel` is the intended future FFI seam, not a live route to those kernels today (`MyelinBackend` only exposes feature-gated host packing, and `quantize-goz1` still calls `quantizer.rs` directly).
 
+The Safetensors reader uses a pinned revision of [Engram](https://github.com/rmems/engram-parser/tree/bf26df9518becff360d05c8cbdec80fba01453b8) with Rust 1.88 support. Cargo fetches it from GitHub on the first build. Keep the input shards stable throughout both quantization passes. The reader maps shards read-only and copies a tensor only when its float data requires realignment.
+
 ### Migrating from `grok-ozempic`
 
 Build the renamed CLI with `cargo build --release --features cli --locked`.

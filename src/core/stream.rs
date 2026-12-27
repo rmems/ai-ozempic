@@ -18,9 +18,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use engram_parser::safetensors::{SafetensorsCheckpointMmap, open_safetensors_checkpoint_mmap};
 use half::f16;
-use memmap2::MmapOptions;
-use safetensors::SafeTensors;
 
 use crate::{
     core::{
@@ -229,11 +228,11 @@ enum SourceDtype {
     Other,
 }
 
-fn parse_safetensors_dtype(dt: safetensors::Dtype) -> SourceDtype {
+fn parse_safetensors_dtype(dt: &str) -> SourceDtype {
     match dt {
-        safetensors::Dtype::F32 => SourceDtype::F32,
-        safetensors::Dtype::F16 => SourceDtype::F16,
-        safetensors::Dtype::BF16 => SourceDtype::BF16,
+        "F32" => SourceDtype::F32,
+        "F16" => SourceDtype::F16,
+        "BF16" => SourceDtype::BF16,
         _ => SourceDtype::Other,
     }
 }
@@ -253,6 +252,7 @@ fn npy_dtype_to_source(dt: NpyDtype) -> SourceDtype {
 
 #[derive(Debug, Clone)]
 struct ManifestEntry {
+    dtype: SourceDtype,
     source_path: PathBuf,
     tensor_name: String,
     shape: Vec<u64>,
@@ -286,7 +286,10 @@ pub struct ShardStats {
     pub avg_sparsity: f32,
 }
 
-/// Run the full out-of-core quantization pipeline described by `config`.
+/// Run the full out-of-core quantization pipeline described by the config.
+///
+/// Keep input files stable until the run finishes. Both passes read file-backed
+/// memory, and truncating a mapped shard can interrupt the process.
 pub fn run_quantization(config: &QuantizationConfig) -> Result<Vec<ShardStats>> {
     let dissect_manifest = resolve_manifest(config)?;
     maybe_warn_router_patterns_deprecated(dissect_manifest.as_ref(), config);
@@ -398,6 +401,7 @@ pub fn run_quantization(config: &QuantizationConfig) -> Result<Vec<ShardStats>> 
 
     let mut all_stats: Vec<ShardStats> = Vec::new();
     let mut current_path: Option<PathBuf> = None;
+    let mut current_shard = None;
     let mut shard_stats = ShardStats::default();
     let mut sparsity_sum = 0.0f32;
     let mut sparsity_n = 0usize;
@@ -417,9 +421,15 @@ pub fn run_quantization(config: &QuantizationConfig) -> Result<Vec<ShardStats>> 
                 ..Default::default()
             };
             current_path = Some(entry.source_path.clone());
+            if config.input_format == QuantizationInputFormat::Safetensors {
+                current_shard = Some(open_shard(&entry.source_path)?);
+            }
         }
 
-        let payload = quantize_manifest_entry(entry, config)?;
+        let payload = match &current_shard {
+            Some(shard) => quantize_safetensors_entry(entry, shard)?,
+            None => quantize_npy_entry(entry)?,
+        };
         if entry.emits_fp16_bytes() {
             shard_stats.tensors_fp16 += 1;
         } else {
@@ -459,44 +469,43 @@ struct QuantizedPayload {
     stats: TensorRowStats,
 }
 
-fn quantize_manifest_entry(
-    entry: &ManifestEntry,
-    config: &QuantizationConfig,
-) -> Result<QuantizedPayload> {
-    match config.input_format {
-        QuantizationInputFormat::Safetensors => quantize_safetensors_entry(entry, config),
-        QuantizationInputFormat::NpyDir => quantize_npy_entry(entry, config),
-    }
+fn open_shard(path: &Path) -> Result<SafetensorsCheckpointMmap> {
+    open_safetensors_checkpoint_mmap(path).map_err(|error| {
+        AiOzempicError::InvalidConfig(format!("cannot open shard {}: {error}", path.display()))
+    })
 }
 
 fn quantize_safetensors_entry(
     entry: &ManifestEntry,
-    _config: &QuantizationConfig,
+    shard: &SafetensorsCheckpointMmap,
 ) -> Result<QuantizedPayload> {
-    let file = File::open(&entry.source_path).map_err(AiOzempicError::Io)?;
-    let mmap = unsafe { MmapOptions::new().map(&file).map_err(AiOzempicError::Io)? };
-    let tensors = SafeTensors::deserialize(&mmap).map_err(AiOzempicError::Safetensors)?;
-    let view = tensors.tensor(&entry.tensor_name)?;
-
-    let dtype = parse_safetensors_dtype(view.dtype());
-    if dtype == SourceDtype::Other {
-        // i8/Other tensors from xai-dissect inventory are covered by structural manifest for alignment
-        // (see grok1_inventory.rs:NOTE and structural-manifest.json _i8_streaming_note); they arrive
-        // via artifact wrapping (OperationKind::WrapExistingQuantized), not this float-only stream path.
-        // Kilo agent xAI/Grok Build 0.1 addressing Codex P1 on PR #26.
+    let record = shard.tensor(&entry.tensor_name).map_err(|error| {
+        AiOzempicError::InvalidConfig(format!(
+            "cannot locate tensor {}: {error}",
+            entry.tensor_name
+        ))
+    })?;
+    let dtype = parse_safetensors_dtype(&record.dtype);
+    if dtype != entry.dtype
+        || !record
+            .shape
+            .iter()
+            .map(|&d| d as u64)
+            .eq(entry.shape.iter().copied())
+    {
         return Err(AiOzempicError::InvalidConfig(format!(
-            "tensor {} has unsupported dtype",
+            "tensor {} changed dtype or shape between the manifest and data passes",
             entry.tensor_name
         )));
     }
 
-    quantize_raw(dtype, view.data(), entry)
+    let data = shard.tensor_bytes(&entry.tensor_name).map_err(|error| {
+        AiOzempicError::InvalidConfig(format!("cannot read tensor {}: {error}", entry.tensor_name))
+    })?;
+    quantize_raw(dtype, data, entry)
 }
 
-fn quantize_npy_entry(
-    entry: &ManifestEntry,
-    _config: &QuantizationConfig,
-) -> Result<QuantizedPayload> {
+fn quantize_npy_entry(entry: &ManifestEntry) -> Result<QuantizedPayload> {
     let npy = MmapNpy::map_path(&entry.source_path)?;
     let dtype = npy_dtype_to_source(npy.dtype());
     if dtype == SourceDtype::Other {
@@ -535,10 +544,10 @@ fn quantize_raw(dtype: SourceDtype, raw: &[u8], entry: &ManifestEntry) -> Result
     }
 
     let qt = match dtype {
-        SourceDtype::F32 => quantize_f32(bytemuck_cast_f32(raw), entry.gif_threshold),
+        SourceDtype::F32 => quantize_f32(&float_values(raw), entry.gif_threshold),
         SourceDtype::F16 => {
-            let f16_slice: &[f16] = bytemuck_cast_f16(raw);
-            quantize_f16(f16_slice, entry.gif_threshold)
+            let f16_slice = float_values::<f16>(raw);
+            quantize_f16(&f16_slice, entry.gif_threshold)
         }
         SourceDtype::BF16 => {
             let f32_vals = bf16_bytes_to_f32(raw);
@@ -562,12 +571,12 @@ fn quantize_raw(dtype: SourceDtype, raw: &[u8], entry: &ManifestEntry) -> Result
 fn encode_fp16_bytes(dtype: SourceDtype, raw: &[u8]) -> Result<Vec<u8>> {
     let b = match dtype {
         SourceDtype::F16 => {
-            let f16_slice: &[f16] = bytemuck_cast_f16(raw);
-            passthrough_f16(f16_slice)
+            let f16_slice = float_values::<f16>(raw);
+            passthrough_f16(&f16_slice)
         }
         SourceDtype::F32 => {
-            let f32_slice = bytemuck_cast_f32(raw);
-            convert_f32_to_f16_bytes(f32_slice)
+            let f32_slice = float_values::<f32>(raw);
+            convert_f32_to_f16_bytes(&f32_slice)
         }
         SourceDtype::BF16 => {
             let f32_vals = bf16_bytes_to_f32(raw);
@@ -614,32 +623,20 @@ fn build_manifest_safetensors(
 ) -> Result<Vec<ManifestEntry>> {
     let mut v = Vec::new();
     for shard in shards {
-        let file = File::open(shard).map_err(AiOzempicError::Io)?;
-        let mmap = unsafe { MmapOptions::new().map(&file).map_err(AiOzempicError::Io)? };
-        let tensors = SafeTensors::deserialize(&mmap).map_err(AiOzempicError::Safetensors)?;
-        // Sort by tensor name before building entries (GH #115).
-        //
-        // `SafeTensors::tensors()` walks `Metadata::index_map`, a
-        // `std::collections::HashMap<String, usize>` whose `RandomState` is
-        // seeded per instance — so iteration order differs between processes
-        // and even between two `deserialize` calls in one process. That order
-        // becomes the manifest order, which becomes the GOZ1 tensor table and
-        // the data-section layout, so two runs over the same shard produced
-        // byte-different packs.
-        //
-        // The npy path has always been deterministic (`paths.sort()` in
-        // `collect_npy_files`); sorting here makes the two documented input
-        // formats agree, and makes pack *bytes* reproducible so a hash or a
-        // diff of a pack means something. Note `file_size` specifically was
-        // already order-invariant — permuting tensors rearranges the container
-        // without changing its length — so it is the byte-level evidence this
-        // fixes, not the size figure.
-        let mut named = tensors.tensors();
-        named.sort_by(|(a, _), (b, _)| a.cmp(b));
-        for (name, view) in named {
-            let dtype = parse_safetensors_dtype(view.dtype());
-            let shape: Vec<u64> = view.shape().iter().map(|&d| d as u64).collect();
-            push_classified_entry(&mut v, shard, name, dtype, shape, dissect_manifest, config)?;
+        let checkpoint = open_shard(shard)?;
+        // Engram sorts its manifest by name, keeping the GOZ1 byte order reproducible.
+        for record in &checkpoint.manifest().tensors {
+            let dtype = parse_safetensors_dtype(&record.dtype);
+            let shape = record.shape.iter().map(|&d| d as u64).collect();
+            push_classified_entry(
+                &mut v,
+                shard,
+                record.name.clone(),
+                dtype,
+                shape,
+                dissect_manifest,
+                config,
+            )?;
         }
     }
     Ok(v)
@@ -709,6 +706,7 @@ fn push_classified_entry(
     let (_class, precision, gif_threshold) =
         classify_and_decide(&tensor_name, dissect_manifest, config)?;
     out.push(ManifestEntry {
+        dtype,
         source_path: source_path.to_path_buf(),
         tensor_name,
         shape,
@@ -740,14 +738,14 @@ fn collect_npy_files(dir: &str) -> Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
-fn bytemuck_cast_f32(raw: &[u8]) -> &[f32] {
-    assert_eq!(raw.len() % 4, 0, "f32 data length must be a multiple of 4");
-    unsafe { std::slice::from_raw_parts(raw.as_ptr().cast::<f32>(), raw.len() / 4) }
-}
-
-fn bytemuck_cast_f16(raw: &[u8]) -> &[f16] {
-    assert_eq!(raw.len() % 2, 0, "f16 data length must be a multiple of 2");
-    unsafe { std::slice::from_raw_parts(raw.as_ptr().cast::<f16>(), raw.len() / 2) }
+/// Borrow aligned, native-endian weights. Unaligned Safetensors payloads
+/// need an owned buffer because a typed slice must satisfy its alignment.
+fn float_values<T: bytemuck::Pod>(raw: &[u8]) -> std::borrow::Cow<'_, [T]> {
+    assert_eq!(raw.len() % std::mem::size_of::<T>(), 0, "incomplete float");
+    match bytemuck::try_cast_slice(raw) {
+        Ok(values) => std::borrow::Cow::Borrowed(values),
+        Err(_) => std::borrow::Cow::Owned(bytemuck::pod_collect_to_vec(raw)),
+    }
 }
 
 fn bf16_bytes_to_f32(raw: &[u8]) -> Vec<f32> {
@@ -853,18 +851,7 @@ mod tests {
         f.write_all(&bytes).unwrap();
     }
 
-    /// Per-test unique scratch dir.
-    /// Minimal `*.safetensors` shard writer — the safetensors twin of
-    /// [`write_npy_f32`] / [`write_npy_i8`].
-    ///
-    /// Built with `safetensors::serialize` rather than hand-rolled bytes on
-    /// purpose. `bytemuck_cast_f32` / `bytemuck_cast_f16` reinterpret
-    /// `view.data()` as `&[f32]` / `&[f16]` with no alignment check, and the
-    /// safetensors format does not guarantee the data section is 4- or 2-byte
-    /// aligned. Letting the library lay the file out keeps these fixtures on
-    /// the aligned happy path; a hand-built shard could be UB rather than a
-    /// test failure. Do not replace this with a byte literal.
-    ///
+    /// Write a shard with the upstream serializer for the streaming tests.
     /// Unlike `.npy` (one tensor per file), a shard holds many tensors and the
     /// names live inside the file — the filename only has to end in
     /// `.safetensors` so `collect_safetensor_shards` picks it up.
@@ -1052,11 +1039,18 @@ mod tests {
     }
 
     #[test]
-    fn bytemuck_cast_f32_basic() {
+    fn aligned_and_unaligned_float_views_match() {
         let floats = [1.0f32, -2.0f32, 3.5f32];
-        let bytes: Vec<u8> = floats.iter().flat_map(|f| f.to_le_bytes()).collect();
-        let back = bytemuck_cast_f32(&bytes);
-        assert_eq!(back, floats);
+        let raw = bytemuck::cast_slice::<f32, u8>(&floats);
+        let aligned = float_values::<f32>(raw);
+        assert!(matches!(aligned, std::borrow::Cow::Borrowed(_)));
+        assert_eq!(aligned.as_ref(), floats);
+        let mut storage = [0u32; 4];
+        let bytes = &mut bytemuck::cast_slice_mut::<u32, u8>(&mut storage)[1..13];
+        bytes.copy_from_slice(raw);
+        let unaligned = float_values::<f32>(bytes);
+        assert!(matches!(unaligned, std::borrow::Cow::Owned(_)));
+        assert_eq!(unaligned.as_ref(), floats);
     }
 
     #[test]
@@ -1526,25 +1520,7 @@ mod tests {
     // intentional `continue` is duplicated per format, and only the npy copy
     // was exercised.
     //
-    // ORDERING. `SafeTensors::tensors()` iterates a randomly-seeded
-    // `std::collections::HashMap`, so the order it hands back still varies run
-    // to run. `build_manifest_safetensors` now sorts by tensor name before
-    // building entries (GH #115), so the resulting manifest — and therefore the
-    // GOZ1 tensor table and data layout — is deterministic, and
-    // `safetensors_packs_are_byte_reproducible` below asserts exactly that.
-    //
-    // These tests were originally written order-agnostically, before that sort
-    // existed. Two habits from then are still worth keeping:
-    //
-    // - Assert on aggregate counts or named lookups rather than on position.
-    //   Nothing here depends on *which* index a tensor lands at, only that the
-    //   whole pack is stable, so the tests stay honest if the ordering rule
-    //   ever changes from name to offset.
-    // - The fail-closed fixtures carry exactly ONE unmatched tensor. Under V2 a
-    //   shard with several unmatched names would still report an arbitrary one,
-    //   because the error is raised on the first match failure during the sorted
-    //   walk and the fixture's intent is to pin *which* name is named.
-
+    // Engram's name ordering is part of the byte-reproducibility contract (GH #115).
     fn safetensors_config(dir: &std::path::Path, out: &std::path::Path) -> QuantizationConfig {
         let mut config = base_config(dir, out);
         config.input_format = QuantizationInputFormat::Safetensors;
@@ -1602,14 +1578,6 @@ mod tests {
 
     /// Two runs over the same shard must produce byte-identical packs (GH #115).
     ///
-    /// `SafeTensors::tensors()` iterates a randomly-seeded `HashMap`, so before
-    /// the sort in `build_manifest_safetensors` this failed — tensor order, and
-    /// therefore the GOZ1 tensor table and data layout, varied per run. The npy
-    /// path has always been deterministic via `paths.sort()`.
-    ///
-    /// Enough tensors that a random permutation is overwhelmingly unlikely to
-    /// coincide: 8! = 40320 orderings, so a regression is caught ~99.998% of
-    /// the time per run rather than being a coin flip.
     #[test]
     fn safetensors_packs_are_byte_reproducible() {
         let dir = scratch_dir("st-repro-input");
@@ -1637,8 +1605,6 @@ mod tests {
         cfg_a.manifest_path = Some(in_tree_structural_manifest());
         run_quantization(&cfg_a).expect("first pack");
 
-        // Fresh config and a fresh deserialize -- a new HashMap instance, so a
-        // new random seed. This is what makes the test meaningful.
         let mut cfg_b = safetensors_config(&dir, &out_b);
         cfg_b.manifest_path = Some(in_tree_structural_manifest());
         run_quantization(&cfg_b).expect("second pack");
