@@ -65,8 +65,8 @@ Manifest **resolution** precedence (`stream::resolve_manifest`) is:
 4. If no manifest resolves (`Ok(None)`), **selection** falls back to the legacy `router_patterns` heuristic (not part of `resolve_manifest` itself)
 
 Only the selected path controls classification. To prevent accidental data loss,
-the packer also refuses to overwrite existing fallback manifests. An unused
-environment path that does not exist does not reserve an output name.
+the packer reserves all configured manifest paths, even if a fallback file
+does not exist yet. Choose a separate output path or unset an unused variable.
 
 ---
 

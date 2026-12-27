@@ -80,12 +80,12 @@ pub fn reject_manifest_collisions(output: &Path, manifest: Option<&Path>) -> Res
     if let Some(selected) = configured.next() {
         reject_manifest_collision(output, &selected)?;
     }
-    // An inactive path does not participate in classification. Still avoid
-    // destroying a real fallback manifest if the user reuses its filename.
+    // Reserve inactive paths before the first write too, so subsequent
+    // runs cannot mistake a prior output for a fallback manifest.
     for backup in configured {
-        if same_file_identity(&backup, output) && backup.try_exists()? {
+        if same_file_identity(&backup, output) {
             return Err(AiOzempicError::InvalidConfig(format!(
-                "--output would overwrite a configured fallback manifest ({})",
+                "--output collides with a configured fallback manifest ({})",
                 backup.display()
             )));
         }

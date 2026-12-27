@@ -40,7 +40,7 @@ fn manifest_precedence_matches_output_protection() {
 }
 
 #[test]
-fn inactive_manifest_does_not_reserve_a_missing_output_or_lose_existing_data() {
+fn inactive_manifest_is_reserved_before_first_write_and_on_retry() {
     let dir = tempfile::tempdir().unwrap();
     let run = || {
         Command::new(env!("CARGO_BIN_EXE_ai-ozempic"))
@@ -57,10 +57,13 @@ fn inactive_manifest_does_not_reserve_a_missing_output_or_lose_existing_data() {
             .output()
             .unwrap()
     };
-    let missing = run();
-    assert!(!missing.status.success());
-    assert!(String::from_utf8_lossy(&missing.stderr).contains("primary.json"));
     let backup = dir.path().join("backup.json");
+    for _ in 0..2 {
+        let missing = run();
+        assert!(!missing.status.success());
+        assert!(String::from_utf8_lossy(&missing.stderr).contains("configured fallback manifest"));
+        assert!(!backup.exists());
+    }
     std::fs::write(&backup, b"saved").unwrap();
     let existing = run();
     assert!(!existing.status.success());
