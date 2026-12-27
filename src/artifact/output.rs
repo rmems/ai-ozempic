@@ -359,11 +359,29 @@ fn read_index_contents(path: &Path, emit_receipt: bool) -> Result<Option<Artifac
 
 /// Keep the original summary inode available until receipt removal succeeds.
 pub(super) fn remove_pair(summary: &Path, receipt: &Path) -> Result<()> {
+    remove_pair_with(
+        summary,
+        || fs::remove_file(receipt),
+        |backup| backup.close(),
+    )
+}
+
+pub(super) fn remove_pair_with(
+    summary: &Path,
+    remove_receipt: impl FnOnce() -> std::io::Result<()>,
+    dispose: impl FnOnce(tempfile::TempPath) -> std::io::Result<()>,
+) -> Result<()> {
     let root = summary.parent().expect("summary directory");
-    // Reserve a sibling name without requiring search access on a new directory.
-    let mut saved = tempfile::NamedTempFile::new_in(root)?.into_temp_path();
+    let name = summary
+        .file_name()
+        .expect("summary filename")
+        .to_string_lossy();
+    let mut saved = tempfile::Builder::new()
+        .prefix(&format!(".{name}.rollback-"))
+        .tempfile_in(root)?
+        .into_temp_path();
     fs::rename(summary, &saved)?;
-    if let Err(remove) = fs::remove_file(receipt) {
+    if let Err(remove) = remove_receipt() {
         if let Err(restore) = fs::rename(&saved, summary) {
             saved.disable_cleanup(true);
             return Err(std::io::Error::other(format!(
@@ -373,7 +391,14 @@ pub(super) fn remove_pair(summary: &Path, receipt: &Path) -> Result<()> {
         }
         return Err(remove.into());
     }
-    saved.close()?;
+    // The previous receipt is gone. Cleanup must not stop its replacement.
+    let backup = saved.to_path_buf();
+    if let Err(error) = dispose(saved) {
+        eprintln!(
+            "warning: could not remove summary backup {}: {error}",
+            backup.display()
+        );
+    }
     Ok(())
 }
 
