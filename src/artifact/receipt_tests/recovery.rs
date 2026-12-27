@@ -46,7 +46,6 @@ fn unpublished_copy_preserves_the_previous_bundle_on_cleanup_failure() {
             previous,
             dir.path(),
             &dir.path().join("conversion.summary.md"),
-            &dir.path().join("artifact.index.json"),
         )
     });
     assert!(result.is_err());
@@ -121,4 +120,26 @@ fn mount_check_distinguishes_a_same_directory_file_from_a_mount_boundary() {
         let error = receipt::reject_file_mount(procfs).unwrap_err();
         assert!(error.to_string().contains("mounted output"));
     }
+}
+
+#[test]
+fn interrupted_summary_transitions_allow_retry_at_every_byte() {
+    let marker = output::INCOMPLETE;
+    let summary = b"# Grok-1 smoke summary\n\n- status: PASS\n- block: block_001\n";
+    let mut bytes = summary.to_vec();
+    for (i, byte) in marker.iter().enumerate() {
+        bytes[i] = *byte;
+        assert!(output::recognized_bytes(&bytes, summary));
+    }
+    bytes.truncate(marker.len());
+    for byte in &summary[marker.len()..] {
+        bytes.push(*byte);
+        assert!(output::recognized_bytes(&bytes, summary));
+    }
+    for i in 0..marker.len() {
+        bytes[i] = summary[i];
+        assert!(output::recognized_bytes(&bytes, summary));
+    }
+    bytes.push(b'!');
+    assert!(!output::recognized_bytes(&bytes, summary));
 }
