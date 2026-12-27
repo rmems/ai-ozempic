@@ -156,7 +156,7 @@ fn link_count(path: &Path, _metadata: &fs::Metadata) -> std::io::Result<u64> {
 }
 
 #[cfg(unix)]
-fn check_replacement_access(path: &Path, metadata: &fs::Metadata) -> Result<()> {
+pub(super) fn check_replacement_access(path: &Path, metadata: &fs::Metadata) -> Result<()> {
     use std::os::unix::fs::MetadataExt;
     #[cfg(target_os = "linux")]
     reject_acl(path, "system.posix_acl_access")?;

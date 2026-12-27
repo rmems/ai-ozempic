@@ -437,3 +437,41 @@ fn only_receipt_emission_needs_readable_sidecars() {
     assert!(!receipt.exists());
     assert_ne!(fs::read(summary).unwrap(), saved);
 }
+
+#[cfg(unix)]
+#[test]
+fn unpublished_copy_preserves_the_previous_bundle_on_cleanup_failure() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = write_manifest(dir.path());
+    let copy = dir.path().join("manifest.used.json");
+    let receipt_path = dir.path().join("artifact.receipt.json");
+    convert_grok1_with_receipt(ConvertOptions {
+        checkpoint: None,
+        manifest: &manifest,
+        output_root: dir.path(),
+        format: GROK1_ARTIFACT_FORMAT,
+        protect_routers: true,
+        protect_norms: true,
+        dry_run: true,
+    })
+    .unwrap();
+    fs::set_permissions(&copy, fs::Permissions::from_mode(0o644)).unwrap();
+    fs::set_permissions(&manifest, fs::Permissions::from_mode(0o600)).unwrap();
+    let staged = output::prepare_copy(&manifest, &copy).unwrap();
+    let previous = receipt::OutputPermissions {
+        receipt: Some(fs::metadata(&receipt_path).unwrap().permissions()),
+        summary: None,
+    };
+    // A directory cannot be unlinked as a file. Simulate failure on the first removal.
+    let result = receipt::clear_previous_output(
+        previous,
+        dir.path(),
+        &dir.path().join("conversion.summary.md"),
+        &dir.path().join("artifact.index.json"),
+    );
+    assert!(result.is_err());
+    drop(staged);
+    assert_eq!(fs::metadata(&copy).unwrap().mode() & 0o777, 0o644);
+    verify_artifact_receipt(&receipt_path).unwrap();
+}
