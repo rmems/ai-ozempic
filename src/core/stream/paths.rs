@@ -162,7 +162,11 @@ fn matches_handle(file: &std::fs::File, path: &Path) -> std::io::Result<bool> {
 #[cfg(windows)]
 fn matches_handle(file: &std::fs::File, path: &Path) -> std::io::Result<bool> {
     use std::os::windows::fs::OpenOptionsExt;
-    let input = std::fs::OpenOptions::new().access_mode(0).open(path)?;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+    let input = std::fs::OpenOptions::new()
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)?;
     let info = winapi_util::file::information(file)?;
     let other = winapi_util::file::information(&input)?;
     Ok(info.volume_serial_number() == other.volume_serial_number()

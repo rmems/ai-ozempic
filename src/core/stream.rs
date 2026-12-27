@@ -418,7 +418,7 @@ pub fn run_quantization(config: &QuantizationConfig) -> Result<Vec<ShardStats>> 
     }
     append_grok1_arch_metadata(&mut metadata);
 
-    let out_file = paths::open_output(output, config.manifest_path.as_deref(), &weights)?;
+    let out_file = open_pack_output(config, weights, extension)?;
     let mut out_writer = BufWriter::new(out_file);
 
     let mut stream = PackStreamWriter::begin(&mut out_writer, &metadata, &headers)?;
@@ -710,6 +710,33 @@ fn push_classified_entry(
         gif_threshold,
     });
     Ok(())
+}
+
+fn open_pack_output(
+    config: &QuantizationConfig,
+    weights: Vec<PathBuf>,
+    extension: &str,
+) -> Result<std::fs::File> {
+    #[cfg(unix)]
+    let weights = {
+        let mut weights = weights;
+        // A loop on an unselected backup cannot resolve to the pack.
+        // Keep dangling links: creating the destination may make them valid.
+        weights.retain(|path| {
+            path.extension().is_some_and(|ext| ext == extension)
+                || !std::fs::metadata(path).is_err_and(|e| {
+                    e.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error())
+                })
+        });
+        weights
+    };
+    #[cfg(not(unix))]
+    let _ = extension;
+    paths::open_output(
+        Path::new(&config.output_path),
+        config.manifest_path.as_deref(),
+        &weights,
+    )
 }
 
 fn collect_weights(dir: &Path) -> Result<Vec<PathBuf>> {
@@ -1290,6 +1317,27 @@ mod tests {
             safetensors_config(root, &root.join("weights.goz1")),
         ] {
             assert_eq!(run_quantization(&config).unwrap().len(), 1);
+        }
+    }
+
+    #[test]
+    fn unused_directory_and_loop_do_not_block_valid_shards() {
+        let _env = test_manifest_env::Guard::unset();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write_npy_f32(&root.join("matrix.npy"), &[2], &[1., -1.]);
+        fs::create_dir(root.join("backup.NPY")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("loop.NPY", root.join("loop.NPY")).unwrap();
+        let output = root.join("matrix.goz1");
+        let config = base_config(root, &output);
+        assert_eq!(run_quantization(&config).unwrap().len(), 1);
+        crate::verify_pack_file(&output).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("selected.npy", root.join("selected.npy")).unwrap();
+            assert!(run_quantization(&config).is_err());
+            crate::verify_pack_file(&output).unwrap();
         }
     }
 
