@@ -92,3 +92,18 @@ fn plain_conversion_can_tighten_a_write_only_copy() {
     fs::set_permissions(&copy, fs::Permissions::from_mode(0o600)).unwrap();
     assert_eq!(fs::read(copy).unwrap(), fs::read(input).unwrap());
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn mount_check_distinguishes_a_same_directory_file_from_a_mount_boundary() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("receipt.json");
+    fs::write(&file, b"{}").unwrap();
+    receipt::reject_file_mount(&file).unwrap();
+    // procfs exposes a mount boundary without requiring mount privileges.
+    let procfs = Path::new("/proc");
+    if procfs.join("self/mountinfo").exists() {
+        let error = receipt::reject_file_mount(procfs).unwrap_err();
+        assert!(error.to_string().contains("mounted output"));
+    }
+}
