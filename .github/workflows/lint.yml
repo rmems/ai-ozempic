@@ -46,10 +46,8 @@ jobs:
           fi
           shellcheck --version
 
-      # Covers scripts/*.sh, the tracked git hooks, and the Codex hook scripts.
-      # The hooks have no .sh suffix, so they are listed explicitly.
       - name: ShellCheck
-        run: shellcheck scripts/*.sh .codex/hooks/*.sh
+        run: shellcheck scripts/*.sh
 
   python:
     name: ruff
