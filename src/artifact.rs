@@ -297,9 +297,22 @@ pub fn validate_grok1_artifact(
     Ok(report)
 }
 
+#[cfg(unix)]
+fn file_identity(path: &Path) -> std::io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    // A bind mount can expose one inode under distinct canonical paths.
+    let metadata = fs::metadata(path)?;
+    Ok((metadata.dev(), metadata.ino()))
+}
+
+#[cfg(not(unix))]
+fn file_identity(path: &Path) -> std::io::Result<PathBuf> {
+    path.canonicalize()
+}
+
 fn reject_manifest_alias(manifest: &Path, output: &Path, description: &str) -> Result<()> {
-    match output.canonicalize() {
-        Ok(path) if path == manifest.canonicalize()? => {
+    match file_identity(output) {
+        Ok(id) if id == file_identity(manifest)? => {
             Err(AiOzempicError::ArtifactValidation(format!(
                 "input manifest aliases the {description}: {}",
                 output.display()
