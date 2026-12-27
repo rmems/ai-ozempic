@@ -143,7 +143,9 @@ fn link_count(_path: &Path, metadata: &fs::Metadata) -> std::io::Result<u64> {
 
 #[cfg(windows)]
 fn link_count(path: &Path, _metadata: &fs::Metadata) -> std::io::Result<u64> {
-    let file = fs::File::open(path)?;
+    use std::os::windows::fs::OpenOptionsExt;
+    // A metadata-only handle can query the link count on a write-only destination.
+    let file = fs::OpenOptions::new().access_mode(0).open(path)?;
     Ok(winapi_util::file::information(&file)?.number_of_links())
 }
 
