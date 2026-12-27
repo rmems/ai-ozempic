@@ -44,23 +44,53 @@ fn directory_only(path: &Path) -> bool {
     bytes.ends_with(b"/") || bytes.ends_with(b"/.")
 }
 
-#[cfg(windows)]
 fn same_key(a: &Path, b: &Path) -> bool {
     if a.as_os_str() == b.as_os_str() {
         return true;
     }
-    // Existing files have authoritative IDs, including on case-sensitive NTFS.
-    // Reserve case variants of a missing leaf conservatively.
-    let case_variant = match (a.to_str(), b.to_str()) {
-        (Some(a), Some(b)) => a.to_uppercase() == b.to_uppercase(),
-        _ => a.as_os_str().eq_ignore_ascii_case(b.as_os_str()),
+    #[cfg(unix)]
+    if directory_only(a) || directory_only(b) {
+        return false;
+    }
+    let Some((left, right)) = a.file_name().zip(b.file_name()) else {
+        return false;
     };
-    case_variant && !(a.exists() && b.exists())
+    if left.is_ascii() && right.is_ascii() && !left.eq_ignore_ascii_case(right) {
+        return false;
+    }
+    missing_alias(a, b, left, right)
 }
 
-#[cfg(not(windows))]
-fn same_key(a: &Path, b: &Path) -> bool {
-    a.as_os_str() == b.as_os_str()
+fn missing_alias(a: &Path, b: &Path, left: &std::ffi::OsStr, right: &std::ffi::OsStr) -> bool {
+    // Existing paths are checked by file ID. Ask the actual destination
+    // directory how it compares ambiguous missing names, including Unicode.
+    if a.exists() || b.exists() {
+        return false;
+    }
+    let Some((parent, root)) = a.parent().zip(b.parent()) else {
+        return false;
+    };
+    if parent != root && !same_inode_if_both_exist(parent, root) {
+        return false;
+    }
+    // If the filesystem cannot answer, conservatively reserve the name.
+    probe_names(root, left, right).unwrap_or(true)
+}
+
+fn probe_names(
+    root: &Path,
+    left: &std::ffi::OsStr,
+    right: &std::ffi::OsStr,
+) -> std::io::Result<bool> {
+    let probe = tempfile::Builder::new().suffix(left).tempfile_in(root)?;
+    let name = probe.path().file_name().expect("temporary file name");
+    let prefix = &name.as_encoded_bytes()[..name.len() - left.len()];
+    let mut alternate =
+        std::ffi::OsString::from(std::str::from_utf8(prefix).map_err(std::io::Error::other)?);
+    alternate.push(right);
+    let matches = root.join(alternate).try_exists()?;
+    probe.close()?;
+    Ok(matches)
 }
 
 /// True when `a` and `b` name the same file identity (hard links included).
@@ -146,14 +176,21 @@ mod tests {
     use super::*;
     use std::fs;
 
-    #[cfg(windows)]
     #[test]
-    fn missing_windows_manifest_reserves_case_variants() {
+    fn missing_manifest_names_follow_the_destination_filesystem() {
         let dir = tempfile::tempdir().unwrap();
-        let configured = dir.path().join("Model.json");
-        let output = dir.path().join("model.JSON");
-        assert!(reject_manifest_collision(&output, &configured).is_err());
-        assert!(!output.exists());
+        for (left, right) in [
+            ("Model.json", "model.JSON"),
+            ("straße.json", "STRASSE.json"),
+        ] {
+            let configured = dir.path().join(left);
+            let output = dir.path().join(right);
+            let reserved = reject_manifest_collision(&output, &configured).is_err();
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+            fs::write(&configured, b"manifest").unwrap();
+            assert_eq!(reserved, output.try_exists().unwrap());
+            fs::remove_file(&configured).unwrap();
+        }
     }
 
     #[cfg(unix)]
