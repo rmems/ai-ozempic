@@ -77,10 +77,15 @@ impl Outputs {
         let summary = (self.render)(index);
         let index_file = root.join(self.index);
         let summary_path = root.join(self.summary);
-        let previous =
-            receipt::check_previous_outputs(&receipt_path, &summary_path, &emitted, |path| {
+        let (previous, writer) = receipt::check_previous_outputs(
+            &receipt_path,
+            &summary_path,
+            &emitted,
+            emit_receipt,
+            |path| {
                 recognize_previous_summary(path, &index_file, &receipt_path, &summary, self.render)
-            })?;
+            },
+        )?;
 
         // Check the copy's access mode before invalidating the last successful run.
         let copy = self
@@ -95,7 +100,7 @@ impl Outputs {
             root,
             index,
             emit_receipt.then_some(receipt_path),
-            (self.summary, summary),
+            (self.summary, summary, writer),
             permissions,
             emitted,
         )
@@ -278,7 +283,7 @@ fn finish_metadata_outputs(
     output_root: &Path,
     index: &ArtifactIndex,
     receipt_path: Option<PathBuf>,
-    (summary_path, summary): (&'static str, String),
+    (summary_path, summary, writer): (&'static str, String, Option<fs::File>),
     permissions: receipt::OutputPermissions,
     mut emitted: Vec<&str>,
 ) -> Result<()> {
@@ -292,6 +297,12 @@ fn finish_metadata_outputs(
             ))
         })?;
         emitted.push(meta);
+    }
+    if let Some(mut file) = writer {
+        use std::io::Write;
+        file.set_len(0)?;
+        file.write_all(summary.as_bytes())?;
+        return Ok(());
     }
     receipt::publish_summary(
         &output_root.join(summary_path),

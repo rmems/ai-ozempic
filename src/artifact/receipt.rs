@@ -213,21 +213,30 @@ fn check_replacement_access(_path: &Path, _metadata: &fs::Metadata) -> Result<()
     Ok(())
 }
 
-fn check_prior_access(path: &Path, metadata: &fs::Metadata) -> Result<()> {
+fn check_prior_access(path: &Path, metadata: &fs::Metadata, in_place: bool) -> Result<()> {
     #[cfg(unix)]
     check_write_destination(path, metadata, true)?;
     #[cfg(windows)]
     reject_multiple_links(path, metadata)?;
+    if in_place {
+        #[cfg(target_os = "linux")]
+        {
+            reject_acl(path, "system.posix_acl_access")?;
+            reject_file_mount(path)?;
+        }
+        return Ok(());
+    }
     check_replacement_access(path, metadata)
 }
 
 fn check_previous(
     path: &Path,
+    in_place: bool,
     recognize: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<Option<fs::Permissions>> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_file() => {
-            check_prior_access(path, &metadata)?;
+            check_prior_access(path, &metadata, in_place)?;
             recognize(path)?;
             Ok(Some(metadata.permissions()))
         }
@@ -244,8 +253,9 @@ pub(super) fn check_previous_outputs(
     receipt_path: &Path,
     summary_path: &Path,
     emitted: &[&str],
+    emit_receipt: bool,
     recognize_summary: impl FnOnce(&Path) -> Result<()>,
-) -> Result<OutputPermissions> {
+) -> Result<(OutputPermissions, Option<fs::File>)> {
     #[cfg(target_os = "linux")]
     reject_acl(
         receipt_path
@@ -253,11 +263,19 @@ pub(super) fn check_previous_outputs(
             .expect("receipt has an output directory"),
         "system.posix_acl_default",
     )?;
-    let receipt = check_previous(receipt_path, |path| {
+    let receipt = check_previous(receipt_path, false, |path| {
         recognize_emitter_receipt(path, summary_path, emitted)
     })?;
-    let summary = check_previous(summary_path, recognize_summary)?;
-    Ok(OutputPermissions { summary, receipt })
+    // A plain Unix rerun can update a writable summary even when the
+    // directory does not permit creating or removing entries.
+    let in_place = cfg!(unix) && !emit_receipt && receipt.is_none();
+    let mut summary = check_previous(summary_path, in_place, recognize_summary)?;
+    let writer = if in_place && summary.take().is_some() {
+        Some(fs::OpenOptions::new().write(true).open(summary_path)?)
+    } else {
+        None
+    };
+    Ok((OutputPermissions { summary, receipt }, writer))
 }
 
 pub(super) fn clear_previous_output(

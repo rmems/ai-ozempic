@@ -469,3 +469,34 @@ fn prior_summary_and_receipt_reject_hard_link_aliases() {
         fs::remove_file(&alias).unwrap();
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn plain_smoke_reuses_summary_in_a_nonwritable_directory() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = write_manifest(dir.path());
+    let run = |block| {
+        smoke_grok1(SmokeOptions {
+            checkpoint: None,
+            manifest: &manifest,
+            output_root: dir.path(),
+            block,
+            include_embedding: false,
+            include_final_norm: false,
+            dry_run: true,
+        })
+    };
+    run(0).unwrap();
+    let summary = dir.path().join("smoke.summary.md");
+    let before = fs::metadata(&summary).unwrap();
+    let original = fs::metadata(dir.path()).unwrap().permissions();
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
+    let rerun = run(1);
+    fs::set_permissions(dir.path(), original).unwrap();
+    assert_eq!(
+        fs::read_to_string(&summary).unwrap(),
+        smoke_summary(&rerun.unwrap())
+    );
+    assert_eq!(fs::metadata(summary).unwrap().ino(), before.ino());
+}
