@@ -149,3 +149,81 @@ fn interrupted_summary_transitions_allow_retry_at_every_byte() {
     bytes.push(b'!');
     assert!(!output::recognized_bytes(&bytes, summary));
 }
+
+struct InterruptedFile {
+    file: fs::File,
+    remaining: usize,
+}
+
+impl std::io::Write for InterruptedFile {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let n = self.file.write(&bytes[..bytes.len().min(self.remaining)])?;
+        self.remaining -= n;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
+    }
+}
+
+impl std::io::Seek for InterruptedFile {
+    fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.file.seek(pos)
+    }
+}
+
+#[test]
+fn plain_retry_recovers_short_body_and_header_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = write_manifest(dir.path());
+    let run = || {
+        smoke_grok1(SmokeOptions {
+            checkpoint: None,
+            manifest: &manifest,
+            output_root: dir.path(),
+            block: 1,
+            include_embedding: false,
+            include_final_norm: false,
+            dry_run: true,
+        })
+    };
+    let expected = smoke_summary(&run().unwrap());
+    let path = dir.path().join("smoke.summary.md");
+    let body_len = expected.len() - output::INCOMPLETE.len();
+    for remaining in [0, 3, body_len + 12] {
+        let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        output::mark_incomplete(&file).unwrap();
+        let err = output::write_in_place(InterruptedFile { file, remaining }, expected.as_bytes())
+            .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::WriteZero);
+        run().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), expected);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn exact_marker_allows_a_write_only_index() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = write_manifest(dir.path());
+    let run = |block| {
+        smoke_grok1(SmokeOptions {
+            checkpoint: None,
+            manifest: &manifest,
+            output_root: dir.path(),
+            block,
+            include_embedding: false,
+            include_final_norm: false,
+            dry_run: true,
+        })
+    };
+    run(0).unwrap();
+    let path = dir.path().join("smoke.summary.md");
+    fs::write(&path, output::INCOMPLETE).unwrap();
+    let index = dir.path().join("smoke.index.json");
+    fs::set_permissions(&index, fs::Permissions::from_mode(0o200)).unwrap();
+    let retry = run(1).unwrap();
+    assert_eq!(fs::read_to_string(path).unwrap(), smoke_summary(&retry));
+}
