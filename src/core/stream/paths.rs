@@ -142,7 +142,7 @@ mod tests {
         name.extend_from_slice(b".safetensors");
         let weight = dir.join(OsString::from_vec(name));
         fs::write(&weight, b"payload").unwrap();
-        let collected = super::super::collect_safetensor_shards(dir.to_str().unwrap()).unwrap();
+        let collected = super::super::collect_weights(dir).unwrap();
         assert_eq!(collected, std::slice::from_ref(&weight));
         let alias = dir.join("out.goz1");
         if !create_test_link(&weight, &alias) {

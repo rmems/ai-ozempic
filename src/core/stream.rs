@@ -314,28 +314,28 @@ pub fn run_quantization(config: &QuantizationConfig) -> Result<Vec<ShardStats>> 
     let dissect_manifest = resolve_manifest(config)?;
     maybe_warn_router_patterns_deprecated(dissect_manifest.as_ref(), config);
 
+    let weights = collect_weights(Path::new(&config.input_dir))?;
+    paths::reject_input_weight_collisions(&weights, output)?;
+    let extension = match config.input_format {
+        QuantizationInputFormat::Safetensors => "safetensors",
+        QuantizationInputFormat::NpyDir => "npy",
+    };
+    let selected: Vec<_> = weights
+        .into_iter()
+        .filter(|path| path.extension().is_some_and(|ext| ext == extension))
+        .collect();
+    if selected.is_empty() {
+        return Err(AiOzempicError::InvalidConfig(format!(
+            "no .{extension} files found in '{}'",
+            config.input_dir
+        )));
+    }
     let manifest = match config.input_format {
         QuantizationInputFormat::Safetensors => {
-            let shards = collect_safetensor_shards(&config.input_dir)?;
-            if shards.is_empty() {
-                return Err(AiOzempicError::InvalidConfig(format!(
-                    "no .safetensors files found in '{}'",
-                    config.input_dir
-                )));
-            }
-            paths::reject_input_weight_collisions(&shards, output)?;
-            build_manifest_safetensors(&shards, dissect_manifest.as_ref(), config)?
+            build_manifest_safetensors(&selected, dissect_manifest.as_ref(), config)?
         }
         QuantizationInputFormat::NpyDir => {
-            let paths = collect_npy_files(&config.input_dir)?;
-            if paths.is_empty() {
-                return Err(AiOzempicError::InvalidConfig(format!(
-                    "no .npy files found in '{}'",
-                    config.input_dir
-                )));
-            }
-            paths::reject_input_weight_collisions(&paths, output)?;
-            build_manifest_npy(&paths, dissect_manifest.as_ref(), config)?
+            build_manifest_npy(&selected, dissect_manifest.as_ref(), config)?
         }
     };
 
@@ -710,24 +710,23 @@ fn push_classified_entry(
     Ok(())
 }
 
-fn collect_safetensor_shards(dir: &str) -> Result<Vec<PathBuf>> {
-    let mut paths: Vec<PathBuf> = fs::read_dir(dir)
-        .map_err(AiOzempicError::Io)?
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|ext| ext == "safetensors"))
-        .collect();
-    paths.sort();
-    Ok(paths)
+fn collect_weights(dir: &Path) -> Result<Vec<PathBuf>> {
+    collect_weight_paths(fs::read_dir(dir)?.map(|entry| entry.map(|file| file.path())))
 }
 
-fn collect_npy_files(dir: &str) -> Result<Vec<PathBuf>> {
-    let mut paths: Vec<PathBuf> = fs::read_dir(dir)
-        .map_err(AiOzempicError::Io)?
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|ext| ext == "npy"))
-        .collect();
+fn collect_weight_paths(
+    entries: impl Iterator<Item = std::io::Result<PathBuf>>,
+) -> Result<Vec<PathBuf>> {
+    let mut paths = Vec::new();
+    for entry in entries {
+        let path = entry?;
+        if matches!(
+            path.extension().and_then(|ext| ext.to_str()),
+            Some("safetensors" | "npy")
+        ) {
+            paths.push(path);
+        }
+    }
     paths.sort();
     Ok(paths)
 }
@@ -848,7 +847,7 @@ mod tests {
     /// Write a shard with the upstream serializer for the streaming tests.
     /// Unlike `.npy` (one tensor per file), a shard holds many tensors and the
     /// names live inside the file — the filename only has to end in
-    /// `.safetensors` so `collect_safetensor_shards` picks it up.
+    /// `.safetensors` so `collect_weights` picks it up.
     fn write_safetensors_raw(
         path: &std::path::Path,
         tensors: &[(&str, safetensors::Dtype, &[usize], &[u8])],
@@ -1033,7 +1032,7 @@ mod tests {
     }
 
     #[test]
-    fn safetensors_preflight_checks_only_collected_shards() {
+    fn safetensors_preflight_allows_unrecognized_output_extensions() {
         let _env = test_manifest_env::Guard::unset();
         let dir = tempfile::tempdir().unwrap();
         let shard = dir.path().join("input.safetensors");
@@ -1207,8 +1206,39 @@ mod tests {
     }
 
     #[test]
+    fn incomplete_directory_scan_propagates_io_failure() {
+        let entries = [
+            Ok(PathBuf::from("first.safetensors")),
+            Err(std::io::Error::other("directory scan interrupted")),
+        ];
+        let result = collect_weight_paths(entries.into_iter());
+        assert!(matches!(result, Err(AiOzempicError::Io(_))));
+    }
+
+    #[test]
+    fn mixed_format_inputs_are_protected_in_both_directions() {
+        let _env = test_manifest_env::Guard::unset();
+        let dir = tempfile::tempdir().unwrap();
+        let npy = dir.path().join("matrix.npy");
+        let shard = dir.path().join("matrix.safetensors");
+        write_npy_f32(&npy, &[2], &[1., -1.]);
+        write_safetensors_f32(&shard, &[("weights", &[2], &[1., -1.])]);
+        let original_npy = fs::read(&npy).unwrap();
+        let original_shard = fs::read(&shard).unwrap();
+        for config in [
+            base_config(dir.path(), &shard),
+            safetensors_config(dir.path(), &npy),
+        ] {
+            let err = run_quantization(&config).unwrap_err();
+            assert!(err.to_string().contains("collides with input weight"));
+            assert_eq!(fs::read(&npy).unwrap(), original_npy);
+            assert_eq!(fs::read(&shard).unwrap(), original_shard);
+        }
+    }
+
+    #[test]
     fn collect_shards_nonexistent_dir() {
-        let result = collect_safetensor_shards("/tmp/nonexistent_ai_ozempic_dir_xyz");
+        let result = collect_weights(Path::new("/tmp/nonexistent_ai_ozempic_dir_xyz"));
         assert!(result.is_err());
     }
 
@@ -1849,7 +1879,7 @@ mod tests {
         );
     }
 
-    /// `collect_safetensor_shards` filters on the extension only, so a
+    /// `collect_weights` filters on the extension only, so a
     /// directory containing no `*.safetensors` short-circuits before the
     /// builder runs. Mirrors the npy branch.
     #[test]

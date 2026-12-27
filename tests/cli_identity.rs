@@ -50,7 +50,7 @@ fn non_utf8_primary_manifest_is_used_and_protected() {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
     let manifest = dir.path().join(OsStr::from_bytes(b"manifest-\xff.json"));
     std::fs::write(&manifest, b"invalid manifest JSON").unwrap();
     for (output, expected) in [
