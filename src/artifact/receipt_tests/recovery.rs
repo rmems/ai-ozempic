@@ -204,7 +204,7 @@ fn plain_retry_recovers_short_body_and_header_writes() {
 
 #[cfg(unix)]
 #[test]
-fn exact_marker_allows_a_write_only_index() {
+fn interrupted_summary_retries_with_a_write_only_index() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let manifest = write_manifest(dir.path());
@@ -224,6 +224,17 @@ fn exact_marker_allows_a_write_only_index() {
     fs::write(&path, output::INCOMPLETE).unwrap();
     let index = dir.path().join("smoke.index.json");
     fs::set_permissions(&index, fs::Permissions::from_mode(0o200)).unwrap();
-    let retry = run(1).unwrap();
-    assert_eq!(fs::read_to_string(path).unwrap(), smoke_summary(&retry));
+    let expected = smoke_summary(&run(1).unwrap());
+    let body = expected.len() - output::INCOMPLETE.len();
+    for remaining in [3, body + 5] {
+        let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        output::mark_incomplete(&file).unwrap();
+        let writer = InterruptedFile { file, remaining };
+        output::write_in_place(writer, expected.as_bytes()).unwrap_err();
+        run(1).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), expected);
+    }
+    fs::write(&path, b"unrelated").unwrap();
+    assert!(run(1).is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"unrelated");
 }
