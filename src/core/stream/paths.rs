@@ -8,13 +8,15 @@ fn path_key(path: &Path) -> PathBuf {
     if let Ok(c) = path.canonicalize() {
         return c;
     }
-    if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .unwrap_or_else(|_| PathBuf::from("."))
-            .join(path)
+    // A new output has no file identity yet. Resolve the existing
+    // directory so a symlink or relative spelling cannot hide a collision.
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    if let (Some(parent), Some(name)) = (absolute.parent(), absolute.file_name())
+        && let Ok(directory) = parent.canonicalize()
+    {
+        return directory.join(name);
     }
+    absolute
 }
 
 /// True when `a` and `b` name the same file identity (hard links included).

@@ -71,6 +71,36 @@ fn inactive_manifest_is_reserved_before_first_write_and_on_retry() {
     assert_eq!(std::fs::read(backup).unwrap(), b"saved");
 }
 
+#[cfg(unix)]
+#[test]
+fn missing_fallback_beneath_a_directory_alias_is_reserved_on_both_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, dir.path().join("alias")).unwrap();
+    for _ in 0..2 {
+        let result = Command::new(env!("CARGO_BIN_EXE_ai-ozempic"))
+            .current_dir(dir.path())
+            .env_remove("AI_OZEMPIC_MANIFEST")
+            .env("GROK_OZEMPIC_MANIFEST", "alias/pack.goz1")
+            .args([
+                "quantize-goz1",
+                "--input-dir",
+                ".",
+                "--manifest",
+                "explicit.json",
+                "--output",
+                "real/pack.goz1",
+            ])
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(!result.status.success());
+        assert!(error.contains("configured fallback manifest"), "{error}");
+        assert!(!real.join("pack.goz1").exists());
+    }
+}
+
 #[test]
 fn explicit_manifest_preserves_both_environment_backups() {
     let dir = tempfile::tempdir().unwrap();
