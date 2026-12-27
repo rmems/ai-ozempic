@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use memmap2::{Mmap, MmapOptions};
+use memmap2::Mmap;
 
 use crate::error::{AiOzempicError, Result};
 
@@ -31,9 +31,9 @@ pub struct MmapNpy {
 }
 
 impl MmapNpy {
+    /// Keep the input file unchanged for the lifetime of the returned map.
     pub fn map_path(path: &Path) -> Result<Self> {
-        let file = std::fs::File::open(path).map_err(AiOzempicError::Io)?;
-        let mmap = unsafe { MmapOptions::new().map(&file).map_err(AiOzempicError::Io)? };
+        let mmap = super::map_input(path)?;
         let (dtype, shape, data_offset) = parse_npy_header(&mmap)?;
         Ok(Self {
             mmap,
@@ -236,5 +236,40 @@ mod tests {
         let err = parse_npy_header(&header).unwrap_err();
         let msg = err.to_string();
         assert!(msg.contains("fortran_order"), "unexpected error: {msg}");
+    }
+
+    fn v1_prefix(dict: &[u8]) -> Vec<u8> {
+        let mut header = NPY_MAGIC.to_vec();
+        header.extend([1, 0]);
+        header.extend((dict.len() as u16).to_le_bytes());
+        header.extend(dict);
+        header
+    }
+
+    #[test]
+    fn malformed_headers_report_the_failing_field() {
+        let mut truncated = v1_prefix(b"{}");
+        truncated.pop();
+        let mut v2 = v1_prefix(b"");
+        v2[6] = 2;
+        let mut unsupported = v2.clone();
+        unsupported[6] = 3;
+        for (bytes, message) in [
+            (vec![], "too small"),
+            (vec![0; 12], "magic"),
+            (v2, "truncated v2"),
+            (unsupported, "unsupported version"),
+            (truncated, "header length exceeds file"),
+            (v1_prefix(&[0xff]), "not valid UTF-8"),
+            (v1_prefix(b"{}"), "parse descr"),
+            (v1_prefix(b"{'descr': '<f4'}"), "parse shape"),
+            (
+                v1_prefix(b"{'descr': '<f4', 'shape': (2,)}"),
+                "before data section",
+            ),
+        ] {
+            let error = parse_npy_header(&bytes).unwrap_err();
+            assert!(error.to_string().contains(message), "{error}");
+        }
     }
 }

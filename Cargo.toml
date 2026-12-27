@@ -11,8 +11,6 @@ categories = ["science", "algorithms"]
 readme = "README.md"
 
 [dependencies]
-# The pinned Engram revision supports this crate's Rust 1.88 floor.
-engram-parser = { git = "https://github.com/rmems/engram-parser.git", rev = "bf26df9518becff360d05c8cbdec80fba01453b8", features = ["safetensors", "mmap"] }
 bytemuck = { version = "1", features = ["extern_crate_alloc"] }
 myelin-accelerator = { version = "0.2.0", optional = true, default-features = false }
 serde = { version = "1.0", features = ["derive"] }

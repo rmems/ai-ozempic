@@ -80,3 +80,18 @@ impl HybridModel {
         })
     }
 }
+
+/// Map a stable checkpoint input for one read-only pass.
+fn map_input(path: &std::path::Path) -> Result<memmap2::Mmap> {
+    let file = std::fs::File::open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(crate::error::AiOzempicError::InvalidConfig(format!(
+            "expected a regular checkpoint file: {}",
+            path.display()
+        )));
+    }
+    // SAFETY: the file is opened read-only. The input stability contract on
+    // run_quantization and MmapNpy requires no writes or truncation while mapped.
+    let mapping = unsafe { memmap2::Mmap::map(&file)? };
+    Ok(mapping)
+}

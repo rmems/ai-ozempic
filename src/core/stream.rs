@@ -18,8 +18,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use engram_parser::safetensors::{SafetensorsCheckpointMmap, open_safetensors_checkpoint_mmap};
 use half::f16;
+use safetensors::SafeTensors;
 
 use crate::{
     core::{
@@ -228,11 +228,11 @@ enum SourceDtype {
     Other,
 }
 
-fn parse_safetensors_dtype(dt: &str) -> SourceDtype {
+fn parse_safetensors_dtype(dt: safetensors::Dtype) -> SourceDtype {
     match dt {
-        "F32" => SourceDtype::F32,
-        "F16" => SourceDtype::F16,
-        "BF16" => SourceDtype::BF16,
+        safetensors::Dtype::F32 => SourceDtype::F32,
+        safetensors::Dtype::F16 => SourceDtype::F16,
+        safetensors::Dtype::BF16 => SourceDtype::BF16,
         _ => SourceDtype::Other,
     }
 }
@@ -261,6 +261,21 @@ struct ManifestEntry {
 }
 
 impl ManifestEntry {
+    fn check_source(&self, dtype: SourceDtype, shape: &[usize]) -> Result<()> {
+        if dtype != self.dtype
+            || !shape
+                .iter()
+                .map(|&d| d as u64)
+                .eq(self.shape.iter().copied())
+        {
+            return Err(AiOzempicError::InvalidConfig(format!(
+                "tensor {} changed dtype or shape between the manifest and data passes",
+                self.tensor_name
+            )));
+        }
+        Ok(())
+    }
+
     /// True when this tensor is emitted as FP16 bytes in the GOZ1
     /// tensor table (i.e. tagged `TENSOR_F16`).
     ///
@@ -401,6 +416,7 @@ pub fn run_quantization(config: &QuantizationConfig) -> Result<Vec<ShardStats>> 
 
     let mut all_stats: Vec<ShardStats> = Vec::new();
     let mut current_path: Option<PathBuf> = None;
+    let mut mapping;
     let mut current_shard = None;
     let mut shard_stats = ShardStats::default();
     let mut sparsity_sum = 0.0f32;
@@ -422,7 +438,8 @@ pub fn run_quantization(config: &QuantizationConfig) -> Result<Vec<ShardStats>> 
             };
             current_path = Some(entry.source_path.clone());
             if config.input_format == QuantizationInputFormat::Safetensors {
-                current_shard = Some(open_shard(&entry.source_path)?);
+                mapping = super::map_input(&entry.source_path)?;
+                current_shard = Some(SafeTensors::deserialize(&mapping)?);
             }
         }
 
@@ -469,40 +486,14 @@ struct QuantizedPayload {
     stats: TensorRowStats,
 }
 
-fn open_shard(path: &Path) -> Result<SafetensorsCheckpointMmap> {
-    open_safetensors_checkpoint_mmap(path).map_err(|error| {
-        AiOzempicError::InvalidConfig(format!("cannot open shard {}: {error}", path.display()))
-    })
-}
-
 fn quantize_safetensors_entry(
     entry: &ManifestEntry,
-    shard: &SafetensorsCheckpointMmap,
+    shard: &SafeTensors<'_>,
 ) -> Result<QuantizedPayload> {
-    let record = shard.tensor(&entry.tensor_name).map_err(|error| {
-        AiOzempicError::InvalidConfig(format!(
-            "cannot locate tensor {}: {error}",
-            entry.tensor_name
-        ))
-    })?;
-    let dtype = parse_safetensors_dtype(&record.dtype);
-    if dtype != entry.dtype
-        || !record
-            .shape
-            .iter()
-            .map(|&d| d as u64)
-            .eq(entry.shape.iter().copied())
-    {
-        return Err(AiOzempicError::InvalidConfig(format!(
-            "tensor {} changed dtype or shape between the manifest and data passes",
-            entry.tensor_name
-        )));
-    }
-
-    let data = shard.tensor_bytes(&entry.tensor_name).map_err(|error| {
-        AiOzempicError::InvalidConfig(format!("cannot read tensor {}: {error}", entry.tensor_name))
-    })?;
-    quantize_raw(dtype, data, entry)
+    let view = shard.tensor(&entry.tensor_name)?;
+    let dtype = parse_safetensors_dtype(view.dtype());
+    entry.check_source(dtype, view.shape())?;
+    quantize_raw(dtype, view.data(), entry)
 }
 
 fn quantize_npy_entry(entry: &ManifestEntry) -> Result<QuantizedPayload> {
@@ -514,6 +505,7 @@ fn quantize_npy_entry(entry: &ManifestEntry) -> Result<QuantizedPayload> {
             entry.source_path.display()
         )));
     }
+    entry.check_source(dtype, npy.shape())?;
     quantize_raw(dtype, npy.data(), entry)
 }
 
@@ -623,20 +615,15 @@ fn build_manifest_safetensors(
 ) -> Result<Vec<ManifestEntry>> {
     let mut v = Vec::new();
     for shard in shards {
-        let checkpoint = open_shard(shard)?;
-        // Engram sorts its manifest by name, keeping the GOZ1 byte order reproducible.
-        for record in &checkpoint.manifest().tensors {
-            let dtype = parse_safetensors_dtype(&record.dtype);
-            let shape = record.shape.iter().map(|&d| d as u64).collect();
-            push_classified_entry(
-                &mut v,
-                shard,
-                record.name.clone(),
-                dtype,
-                shape,
-                dissect_manifest,
-                config,
-            )?;
+        let mapping = super::map_input(shard)?;
+        let tensors = SafeTensors::deserialize(&mapping)?;
+        // The tensor table uses a randomized hash map. Keep GOZ1 order stable.
+        let mut named = tensors.tensors();
+        named.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        for (name, view) in named {
+            let dtype = parse_safetensors_dtype(view.dtype());
+            let shape = view.shape().iter().map(|&d| d as u64).collect();
+            push_classified_entry(&mut v, shard, name, dtype, shape, dissect_manifest, config)?;
         }
     }
     Ok(v)
@@ -1036,6 +1023,108 @@ mod tests {
         let raw = [0x00u8, 0x00];
         let result = bf16_bytes_to_f32(&raw);
         assert_eq!(result[0], 0.0f32);
+    }
+
+    #[test]
+    fn npy_data_pass_rejects_changed_shape_or_dtype() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("input.npy");
+        write_npy_f32(&path, &[2, 2], &[1.0; 4]);
+        let config = base_config(dir.path(), &dir.path().join("out.goz1"));
+        let entries = build_manifest_npy(std::slice::from_ref(&path), None, &config).unwrap();
+        write_npy_f32(&path, &[4], &[1.0; 4]);
+        assert!(matches!(
+            quantize_npy_entry(&entries[0]),
+            Err(AiOzempicError::InvalidConfig(_))
+        ));
+        write_npy_i8(&path, &[2, 2], &[1; 4]);
+        assert!(matches!(
+            quantize_npy_entry(&entries[0]),
+            Err(AiOzempicError::InvalidConfig(_))
+        ));
+    }
+
+    #[test]
+    fn safetensors_data_pass_rejects_missing_and_changed_tensors() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("input.safetensors");
+        let config = safetensors_config(dir.path(), &dir.path().join("out.goz1"));
+        assert!(matches!(
+            crate::core::map_input(&path),
+            Err(AiOzempicError::Io(_))
+        ));
+        fs::write(&path, b"bad header").unwrap();
+        assert!(matches!(
+            build_manifest_safetensors(std::slice::from_ref(&path), None, &config),
+            Err(AiOzempicError::Safetensors(_))
+        ));
+        write_safetensors_f32(&path, &[("tensor", &[4], &[1.0; 4])]);
+        let entries =
+            build_manifest_safetensors(std::slice::from_ref(&path), None, &config).unwrap();
+        for (name, shape) in [("renamed", &[4][..]), ("tensor", &[2, 2][..])] {
+            write_safetensors_f32(&path, &[(name, shape, &[1.0; 4])]);
+            let mapping = crate::core::map_input(&path).unwrap();
+            let shard = SafeTensors::deserialize(&mapping).unwrap();
+            let result = quantize_safetensors_entry(&entries[0], &shard);
+            if name == "renamed" {
+                assert!(matches!(result, Err(AiOzempicError::Safetensors(_))));
+            } else {
+                assert!(matches!(result, Err(AiOzempicError::InvalidConfig(_))));
+            }
+        }
+    }
+
+    #[test]
+    fn half_precision_sources_round_trip_through_both_policies() {
+        let half = [0x00, 0x3c, 0x00, 0xbc];
+        let brain = [0x80, 0x3f, 0x80, 0xbf];
+        let mut entry = ManifestEntry {
+            dtype: SourceDtype::F16,
+            tensor_name: "tensor".into(),
+            source_path: PathBuf::new(),
+            shape: vec![2],
+            gif_threshold: 0.05,
+            precision: TensorPrecision::TernarySnn,
+        };
+        for (name, data) in [
+            (safetensors::Dtype::F16, half),
+            (safetensors::Dtype::BF16, brain),
+        ] {
+            let dtype = parse_safetensors_dtype(name);
+            entry.dtype = dtype;
+            entry.precision = TensorPrecision::TernarySnn;
+            assert_eq!(quantize_raw(dtype, &data, &entry).unwrap().bytes, vec![9]);
+            entry.precision = TensorPrecision::Preserve;
+            assert_eq!(quantize_raw(dtype, &data, &entry).unwrap().bytes, half);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn safetensors_native_filename_is_distinct_from_lossy_spelling() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().unwrap();
+        let raw = dir
+            .path()
+            .join(std::ffi::OsStr::from_bytes(b"shard-\xff.safetensors"));
+        let other = dir.path().join("shard-\u{fffd}.safetensors");
+        write_safetensors_f32(&other, &[("other", &[1], &[1.0])]);
+        write_safetensors_f32(&raw, &[("other", &[1], &[-1.0])]);
+        let out = dir.path().join("weights.goz1");
+        let config = safetensors_config(dir.path(), &out);
+        let mut packed = Vec::new();
+        for path in [&raw, &other] {
+            let entries =
+                build_manifest_safetensors(std::slice::from_ref(path), None, &config).unwrap();
+            let mapping = crate::core::map_input(&entries[0].source_path).unwrap();
+            let shard = SafeTensors::deserialize(&mapping).unwrap();
+            packed.push(
+                quantize_safetensors_entry(&entries[0], &shard)
+                    .unwrap()
+                    .bytes,
+            );
+        }
+        assert_ne!(packed[0], packed[1]);
     }
 
     #[test]
@@ -1520,7 +1609,7 @@ mod tests {
     // intentional `continue` is duplicated per format, and only the npy copy
     // was exercised.
     //
-    // Engram's name ordering is part of the byte-reproducibility contract (GH #115).
+    // Lexical name ordering is part of the byte-reproducibility contract (GH #115).
     fn safetensors_config(dir: &std::path::Path, out: &std::path::Path) -> QuantizationConfig {
         let mut config = base_config(dir, out);
         config.input_format = QuantizationInputFormat::Safetensors;
