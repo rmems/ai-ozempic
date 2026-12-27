@@ -114,7 +114,7 @@ pub fn manifest_env_paths() -> impl Iterator<Item = PathBuf> {
     });
     #[cfg(test)]
     let configured = match test_manifest_env::current() {
-        Some(path) => [path.map(PathBuf::from), None],
+        Some(path) => [path, None],
         None => configured,
     };
     configured.into_iter().flatten()
@@ -153,25 +153,26 @@ fn resolve_manifest(config: &QuantizationConfig) -> Result<Option<DissectManifes
 #[cfg(test)]
 mod test_manifest_env {
     use std::cell::RefCell;
+    use std::path::PathBuf;
 
     thread_local! {
         /// `None` = use real process env.
         /// `Some(None)` = force unset.
         /// `Some(Some(path))` = force this path.
-        static OVERRIDE: RefCell<Option<Option<String>>> = const { RefCell::new(None) };
+        static OVERRIDE: RefCell<Option<Option<PathBuf>>> = const { RefCell::new(None) };
     }
 
-    pub(super) fn current() -> Option<Option<String>> {
+    pub(super) fn current() -> Option<Option<PathBuf>> {
         OVERRIDE.with(|c| c.borrow().clone())
     }
 
     /// Restores the previous override on drop (including panic unwind).
     pub(super) struct Guard {
-        prev: Option<Option<String>>,
+        prev: Option<Option<PathBuf>>,
     }
 
     impl Guard {
-        pub(super) fn set(path: impl Into<String>) -> Self {
+        pub(super) fn set(path: impl Into<PathBuf>) -> Self {
             let path = path.into();
             let prev = OVERRIDE.with(|c| c.borrow().clone());
             OVERRIDE.with(|c| *c.borrow_mut() = Some(Some(path)));
@@ -188,7 +189,7 @@ mod test_manifest_env {
     impl Drop for Guard {
         fn drop(&mut self) {
             let prev = self.prev.take();
-            // `prev` was `Option<Option<String>>` stored as the cell value;
+            // `prev` was `Option<Option<PathBuf>>` stored as the cell value;
             // restore it even when it was `None` (no override).
             OVERRIDE.with(|c| *c.borrow_mut() = prev);
         }
@@ -1058,11 +1059,17 @@ mod tests {
         let fallback = root.join("fallback.json");
         symlink("next.json", &fallback).unwrap();
         write_npy_f32(&root.join("block_000.slot_11.router.npy"), &[2], &[1., -1.]);
-        let _env = test_manifest_env::Guard::set(fallback.to_str().unwrap());
+        let _env = test_manifest_env::Guard::set(&fallback);
         let mut config = base_config(root, &target);
         config.manifest_path = Some(in_tree_structural_manifest());
         for _ in 0..2 {
-            let err = run_quantization(&config).unwrap_err();
+            let err = if root.to_str().is_some() {
+                run_quantization(&config).unwrap_err()
+            } else {
+                // QuantizationConfig uses UTF-8 for input/output. Exercise the
+                // same native preflight that the CLI uses for other paths.
+                reject_manifest_collisions(&target, config.manifest_path.as_deref()).unwrap_err()
+            };
             assert!(
                 err.to_string().contains("configured fallback manifest"),
                 "{err}"
@@ -1080,7 +1087,7 @@ mod tests {
         let bytes = std::fs::read(in_tree_structural_manifest()).unwrap();
         std::fs::write(&policy, &bytes).unwrap();
 
-        let _env = test_manifest_env::Guard::set(policy.to_str().unwrap());
+        let _env = test_manifest_env::Guard::set(&policy);
         for path in [&policy, &weights] {
             let before = std::fs::read(path).unwrap();
             let config = base_config(dir.path(), path);
@@ -1418,7 +1425,7 @@ mod tests {
 
         // A: explicit + env — explicit must win.
         {
-            let _env = super::test_manifest_env::Guard::set(env_path.to_string_lossy());
+            let _env = super::test_manifest_env::Guard::set(&env_path);
             let mut config = base_config(&dir, &out_a);
             config.manifest_path = Some(explicit_path.clone());
             run_quantization(&config).expect("explicit+env run");
@@ -1478,7 +1485,7 @@ mod tests {
 
         // Env-var run.
         {
-            let _env = super::test_manifest_env::Guard::set(env_path.to_string_lossy());
+            let _env = super::test_manifest_env::Guard::set(&env_path);
             let config = base_config(&dir, &out_env);
             run_quantization(&config).expect("env var run");
         }
@@ -1959,8 +1966,7 @@ mod tests {
         let out = scratch_dir("v2-env-out").join("v2env.goz1");
 
         // Thread-local env override — no process set_var (Codacy/CodeRabbit).
-        let _env =
-            super::test_manifest_env::Guard::set(in_tree_structural_manifest().to_string_lossy());
+        let _env = super::test_manifest_env::Guard::set(in_tree_structural_manifest());
         let config = base_config(&dir, &out);
         let stats = run_quantization(&config).expect("V2 manifest via env var must be accepted");
         assert_structural_fixture_stats(&stats);

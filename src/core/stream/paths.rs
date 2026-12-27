@@ -5,13 +5,18 @@ use std::path::{Path, PathBuf};
 
 /// Absolute path key for collision checks (canonicalize when possible).
 fn path_key(path: &Path) -> PathBuf {
+    #[cfg(unix)]
+    if directory_only(path) {
+        // absolute() strips a terminal "/." even when the leaf is missing.
+        return path.to_owned();
+    }
     if let Ok(c) = path.canonicalize() {
         return c;
     }
     let mut current = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
     // A dangling link can become valid when the output is created.
     // Resolve relative targets from the link's actual parent, bounding cycles.
-    for _ in 0..40 {
+    for depth in 0..=40 {
         let Some((parent, name)) = current.parent().zip(current.file_name()) else {
             break;
         };
@@ -21,6 +26,10 @@ fn path_key(path: &Path) -> PathBuf {
         }
         let directory = parent.canonicalize().unwrap_or_else(|_| parent.to_owned());
         let leaf = directory.join(name);
+        // Normalize the final parent after traversing the last allowed link.
+        if depth == 40 {
+            return leaf;
+        }
         match leaf.read_link() {
             Ok(target) => current = directory.join(target),
             Err(_) => return leaf,
@@ -35,12 +44,31 @@ fn directory_only(path: &Path) -> bool {
     bytes.ends_with(b"/") || bytes.ends_with(b"/.")
 }
 
+#[cfg(windows)]
+fn same_key(a: &Path, b: &Path) -> bool {
+    if a.as_os_str() == b.as_os_str() {
+        return true;
+    }
+    // Existing files have authoritative IDs, including on case-sensitive NTFS.
+    // Reserve case variants of a missing leaf conservatively.
+    let case_variant = match (a.to_str(), b.to_str()) {
+        (Some(a), Some(b)) => a.to_uppercase() == b.to_uppercase(),
+        _ => a.as_os_str().eq_ignore_ascii_case(b.as_os_str()),
+    };
+    case_variant && !(a.exists() && b.exists())
+}
+
+#[cfg(not(windows))]
+fn same_key(a: &Path, b: &Path) -> bool {
+    a.as_os_str() == b.as_os_str()
+}
+
 /// True when `a` and `b` name the same file identity (hard links included).
 ///
 /// Pathname equality alone misses hard-linked aliases on Unix: two distinct
 /// paths can share an inode, and `File::create` would truncate the shared data.
 fn same_file_identity(a: &Path, b: &Path) -> bool {
-    if path_key(a).as_os_str() == path_key(b).as_os_str() {
+    if same_key(&path_key(a), &path_key(b)) {
         return true;
     }
     same_inode_if_both_exist(a, b)
@@ -81,9 +109,7 @@ pub(super) fn reject_input_weight_collisions(inputs: &[PathBuf], output: &Path) 
     let key = path_key(output);
     let exists = output.try_exists()?;
     for path in inputs {
-        if path_key(path).as_os_str() == key.as_os_str()
-            || (exists && same_inode_if_both_exist(path, output))
-        {
+        if same_key(&path_key(path), &key) || (exists && same_inode_if_both_exist(path, output)) {
             return Err(AiOzempicError::InvalidConfig(format!(
                 "--output collides with input weight file {}; refuse to truncate quantization input",
                 path.display()
@@ -119,6 +145,33 @@ pub fn reject_manifest_collisions(output: &Path, manifest: Option<&Path>) -> Res
 mod tests {
     use super::*;
     use std::fs;
+
+    #[cfg(windows)]
+    #[test]
+    fn missing_windows_manifest_reserves_case_variants() {
+        let dir = tempfile::tempdir().unwrap();
+        let configured = dir.path().join("Model.json");
+        let output = dir.path().join("model.JSON");
+        assert!(reject_manifest_collision(&output, &configured).is_err());
+        assert!(!output.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn last_link_target_normalizes_the_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join("real")).unwrap();
+        for i in 0..39 {
+            std::os::unix::fs::symlink(format!("link{}", i + 1), root.join(format!("link{i}")))
+                .unwrap();
+        }
+        std::os::unix::fs::symlink("real/../real/out.goz1", root.join("link39")).unwrap();
+        assert!(same_file_identity(
+            &root.join("link0"),
+            &root.join("real/out.goz1")
+        ));
+    }
 
     #[test]
     fn path_key_matches_on_canonical_paths() {
