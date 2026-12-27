@@ -102,8 +102,7 @@ impl Outputs {
             .then(|| prepare_copy(manifest, &root.join(MANIFEST_COPY)))
             .transpose()?;
         let permissions = receipt::recovery_permissions(&previous, &index_file)?;
-        let publication =
-            Summary::prepare(&summary_path, writer, permissions.summary, emit_receipt)?;
+        let publication = Summary::prepare(&summary_path, writer, permissions.summary)?;
         invalidate_then_publish(copy, || {
             publication.invalidate(previous, &receipt_path, &summary_path)
         })?;
@@ -377,17 +376,17 @@ impl Summary {
         path: &Path,
         writer: Option<fs::File>,
         permissions: Option<fs::Permissions>,
-        hash: bool,
     ) -> Result<Self> {
         if let Some(file) = writer {
             return Ok(Self::InPlace(file));
         }
         let staged = stage_file(path, permissions)?;
-        if hash {
-            // The effective mode includes the caller's umask. Check the actual
-            // staged inode before discarding a previously verified receipt.
-            fs::File::open(staged.path())?;
-        }
+        // Plain reruns must recognize the prior summary too. Check the
+        // effective mode after umask before changing the previous bundle.
+        fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(staged.path())?;
         Ok(Self::Staged(staged))
     }
 
