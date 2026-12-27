@@ -41,12 +41,15 @@ fn unreadable_staged_summary_preserves_the_previous_bundle() {
     }
     assert_eq!(fs::read(&receipt).unwrap() == saved, retry.is_err());
     verify_artifact_receipt(&receipt).unwrap();
-    check_plain_reruns();
+    check_plain_reruns(0o477);
+    if !rustix::process::geteuid().is_root() {
+        check_plain_reruns(0o277);
+    }
 }
 
-fn check_plain_reruns() {
+fn check_plain_reruns(mask: u32) {
     let dir = tempfile::tempdir().unwrap();
-    let _restore = RestoreMask(umask(Mode::from_bits_truncate(0o477)));
+    let _restore = RestoreMask(umask(Mode::from_bits_truncate(mask)));
     for block in [0, 1] {
         let result = grok_ozempic::artifact::smoke_grok1(SmokeOptions {
             checkpoint: None,
