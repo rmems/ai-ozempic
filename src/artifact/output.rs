@@ -65,6 +65,7 @@ impl Outputs {
             manifest,
             emit_receipt,
             files.iter().copied().chain(meta),
+            |dir| tempfile::NamedTempFile::new_in(dir).map(drop),
         )?;
         Ok(files)
     }
@@ -239,11 +240,12 @@ fn stage_copy(mut source: fs::File, output: &Path, mode: u32, group: u32) -> Res
     Ok(PreparedCopy::Staged(file, output.to_path_buf()))
 }
 
-fn check_destinations<'a>(
+pub(super) fn check_destinations<'a>(
     root: &Path,
     manifest: &Path,
     emit_receipt: bool,
     names: impl Iterator<Item = &'a str>,
+    probe: impl FnOnce(&Path) -> std::io::Result<()>,
 ) -> Result<()> {
     let mut needs_creation = false;
     for name in names {
@@ -251,7 +253,7 @@ fn check_destinations<'a>(
     }
     if needs_creation {
         // Plain in-place reruns can only reuse files in a nonwritable directory.
-        tempfile::NamedTempFile::new_in(root)?;
+        probe(root)?;
     }
     Ok(())
 }
@@ -353,6 +355,26 @@ fn read_index_contents(path: &Path, emit_receipt: bool) -> Result<Option<Artifac
         Err(e) if !emit_receipt && e.kind() == std::io::ErrorKind::PermissionDenied => Ok(None),
         Err(e) => Err(e.into()),
     }
+}
+
+/// Keep the original summary inode available until receipt removal succeeds.
+pub(super) fn remove_pair(summary: &Path, receipt: &Path) -> Result<()> {
+    let root = summary.parent().expect("summary directory");
+    let staging = tempfile::tempdir_in(root)?;
+    let saved = staging.path().join("summary");
+    fs::rename(summary, &saved)?;
+    if let Err(remove) = fs::remove_file(receipt) {
+        if let Err(restore) = fs::rename(&saved, summary) {
+            let retained = staging.keep().join("summary");
+            return Err(std::io::Error::other(format!(
+                "receipt removal failed ({remove}), summary restoration failed ({restore}), recover from {}",
+                retained.display()
+            )).into());
+        }
+        return Err(remove.into());
+    }
+    staging.close()?;
+    Ok(())
 }
 
 pub(super) fn publish_file(
