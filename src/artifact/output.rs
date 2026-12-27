@@ -87,9 +87,10 @@ impl Outputs {
             .copy_manifest
             .then(|| prepare_copy(manifest, &root.join(MANIFEST_COPY)))
             .transpose()?;
-        let permissions =
-            receipt::clear_previous_output(previous, &receipt_path, &summary_path, &index_file)?;
-        self.write_metadata(root, copy, index, warnings)?;
+        let permissions = invalidate_then_publish(copy, || {
+            receipt::clear_previous_output(previous, &receipt_path, &summary_path, &index_file)
+        })?;
+        self.write_metadata(root, index, warnings)?;
         finish_metadata_outputs(
             root,
             index,
@@ -103,17 +104,24 @@ impl Outputs {
     fn write_metadata(
         &self,
         root: &Path,
-        copy: Option<PreparedCopy>,
         index: &ArtifactIndex,
         warnings: &[WarningRecord],
     ) -> Result<()> {
-        if let Some(copy) = copy {
-            copy.publish()?;
-        }
         write_json(root.join(self.index), index)?;
         write_json(root.join(self.fingerprints), &plan_fingerprint_map(index))?;
         write_json(root.join(self.warnings), warnings)
     }
+}
+
+pub(super) fn invalidate_then_publish(
+    copy: Option<PreparedCopy>,
+    invalidate: impl FnOnce() -> Result<receipt::OutputPermissions>,
+) -> Result<receipt::OutputPermissions> {
+    let permissions = invalidate()?;
+    if let Some(copy) = copy {
+        copy.publish()?;
+    }
+    Ok(permissions)
 }
 
 // Retain the existing inode when its access mode is already suitable.
@@ -184,8 +192,31 @@ fn prepare_existing_copy(
         let destination = fs::OpenOptions::new().write(true).open(output)?;
         return Ok(PreparedCopy::InPlace(source, destination));
     }
+    #[cfg(target_os = "linux")]
+    reject_file_mount(output)?;
     receipt::check_replacement_access(output, previous)?;
     stage_copy(source, output, allowed, group)
+}
+
+// A file mount can be writable but cannot be replaced by rename. Comparing
+// mount IDs also covers bind mounts on the same filesystem.
+#[cfg(target_os = "linux")]
+fn reject_file_mount(output: &Path) -> Result<()> {
+    use rustix::fs::{AtFlags, CWD, StatxFlags, statx};
+    let mount_id = |path: &Path| -> std::io::Result<u64> {
+        let info = statx(CWD, path, AtFlags::empty(), StatxFlags::MNT_ID)?;
+        if info.stx_mask & StatxFlags::MNT_ID.bits() == 0 {
+            return Err(std::io::Error::other("cannot determine manifest mount ID"));
+        }
+        Ok(info.stx_mnt_id)
+    };
+    if mount_id(output)? != mount_id(output.parent().expect("manifest output directory"))? {
+        return Err(AiOzempicError::ArtifactValidation(format!(
+            "cannot replace mounted manifest copy: {}",
+            output.display()
+        )));
+    }
+    Ok(())
 }
 
 #[cfg(unix)]
