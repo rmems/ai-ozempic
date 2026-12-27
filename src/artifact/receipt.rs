@@ -387,7 +387,7 @@ pub(super) fn publish(
     receipt: &ArtifactReceipt,
     permissions: Option<fs::Permissions>,
 ) -> Result<()> {
-    publish_file(path, permissions, |file| {
+    super::output::publish_file(path, permissions, |file| {
         serde_json::to_writer_pretty(&mut *file, receipt).map_err(|error| {
             invalid(format!(
                 "could not write receipt {}: {error}",
@@ -397,42 +397,6 @@ pub(super) fn publish(
         file.write_all(b"\n")?;
         Ok(())
     })
-}
-
-pub(super) fn publish_summary(
-    path: &Path,
-    summary: &str,
-    permissions: Option<fs::Permissions>,
-) -> Result<()> {
-    publish_file(path, permissions, |file| {
-        Ok(file.write_all(summary.as_bytes())?)
-    })
-}
-
-pub(super) fn publish_file(
-    path: &Path,
-    permissions: Option<fs::Permissions>,
-    write: impl FnOnce(&mut fs::File) -> Result<()>,
-) -> Result<()> {
-    let root = path
-        .parent()
-        .expect("output is placed inside the output root");
-    let builder = tempfile::Builder::new();
-    #[cfg(unix)]
-    let builder = {
-        use std::os::unix::fs::PermissionsExt;
-        let mut builder = builder;
-        // Apply restrictions at creation so staged data is private too.
-        let mode = permissions.map_or(0o666, |p| p.mode() & 0o666);
-        builder.permissions(fs::Permissions::from_mode(mode));
-        builder
-    };
-    #[cfg(not(unix))]
-    let _ = permissions;
-    let mut staged = builder.tempfile_in(root)?;
-    write(staged.as_file_mut())?;
-    staged.persist(path).map_err(|error| error.error)?;
-    Ok(())
 }
 
 /// Recompute the size and SHA-256 of every file named by a v1 receipt.
