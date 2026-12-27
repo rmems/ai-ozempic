@@ -437,3 +437,35 @@ fn only_receipt_emission_needs_readable_sidecars() {
     assert!(!receipt.exists());
     assert_ne!(fs::read(summary).unwrap(), saved);
 }
+
+#[cfg(any(unix, windows))]
+#[test]
+fn prior_summary_and_receipt_reject_hard_link_aliases() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = write_manifest(dir.path());
+    let run = || {
+        smoke_grok1_with_receipt(SmokeOptions {
+            checkpoint: None,
+            manifest: &manifest,
+            output_root: dir.path(),
+            block: 0,
+            include_embedding: false,
+            include_final_norm: false,
+            dry_run: true,
+        })
+    };
+    run().unwrap();
+    let receipt = dir.path().join("smoke.receipt.json");
+    let summary = dir.path().join("smoke.summary.md");
+    let alias = dir.path().join("alias");
+    for path in [&summary, &receipt] {
+        if !create_test_link(path, &alias) {
+            return;
+        }
+        let error = run().unwrap_err().to_string();
+        assert!(error.contains("multiple hard links"), "{error}");
+        assert_eq!(fs::read(&alias).unwrap(), fs::read(path).unwrap());
+        verify_artifact_receipt(&receipt).unwrap();
+        fs::remove_file(&alias).unwrap();
+    }
+}

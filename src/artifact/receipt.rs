@@ -114,12 +114,7 @@ pub(super) fn check_write_destination(
         )));
     }
     #[cfg(any(unix, windows))]
-    if link_count(path, metadata)? > 1 {
-        return Err(invalid(format!(
-            "receipt output destination has multiple hard links: {}",
-            path.display()
-        )));
-    }
+    reject_multiple_links(path, metadata)?;
     if metadata.permissions().readonly() {
         return Err(invalid(format!(
             "receipt output is read-only: {}",
@@ -141,6 +136,17 @@ pub(super) fn check_write_destination(
     Ok(())
 }
 
+#[cfg(any(unix, windows))]
+fn reject_multiple_links(path: &Path, metadata: &fs::Metadata) -> Result<()> {
+    if link_count(path, metadata)? > 1 {
+        return Err(invalid(format!(
+            "receipt output destination has multiple hard links: {}",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 fn link_count(_path: &Path, metadata: &fs::Metadata) -> std::io::Result<u64> {
     use std::os::unix::fs::MetadataExt;
@@ -155,26 +161,10 @@ fn link_count(path: &Path, _metadata: &fs::Metadata) -> std::io::Result<u64> {
     Ok(winapi_util::file::information(&file)?.number_of_links())
 }
 
-// A file mount can be writable but cannot be replaced by rename. Comparing
-// mount IDs also covers bind mounts on the same filesystem.
 #[cfg(target_os = "linux")]
-pub(super) fn reject_file_mount(output: &Path) -> Result<()> {
-    use rustix::fs::{AtFlags, CWD, StatxFlags, statx};
-    let mount_id = |path: &Path| -> std::io::Result<u64> {
-        let info = statx(CWD, path, AtFlags::empty(), StatxFlags::MNT_ID)?;
-        if info.stx_mask & StatxFlags::MNT_ID.bits() == 0 {
-            return Err(std::io::Error::other("cannot determine output mount ID"));
-        }
-        Ok(info.stx_mnt_id)
-    };
-    if mount_id(output)? != mount_id(output.parent().expect("output directory"))? {
-        return Err(AiOzempicError::ArtifactValidation(format!(
-            "cannot replace mounted output: {}",
-            output.display()
-        )));
-    }
-    Ok(())
-}
+mod mounts;
+#[cfg(target_os = "linux")]
+pub(super) use mounts::reject_file_mount;
 
 #[cfg(unix)]
 pub(super) fn check_replacement_access(path: &Path, metadata: &fs::Metadata) -> Result<()> {
@@ -226,6 +216,8 @@ fn check_replacement_access(_path: &Path, _metadata: &fs::Metadata) -> Result<()
 fn check_prior_access(path: &Path, metadata: &fs::Metadata) -> Result<()> {
     #[cfg(unix)]
     check_write_destination(path, metadata, true)?;
+    #[cfg(windows)]
+    reject_multiple_links(path, metadata)?;
     check_replacement_access(path, metadata)
 }
 
