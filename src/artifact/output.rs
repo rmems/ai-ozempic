@@ -85,7 +85,14 @@ impl Outputs {
             &emitted,
             emit_receipt,
             |path| {
-                recognize_previous_summary(path, &index_file, &receipt_path, &summary, self.render)
+                recognize_previous_summary(
+                    path,
+                    &index_file,
+                    &receipt_path,
+                    &summary,
+                    self.render,
+                    emit_receipt,
+                )
             },
         )?;
 
@@ -264,13 +271,14 @@ fn recognize_previous_summary(
     receipt_path: &Path,
     incoming_summary: &str,
     render: fn(&ArtifactIndex) -> String,
+    emit_receipt: bool,
 ) -> Result<()> {
     let existing = fs::read(path)?;
     // An exact marker is self-identifying even if the index is write-only.
     if existing == INCOMPLETE {
         return Ok(());
     }
-    let previous = read_previous_index(index_path)?.map(|index| render(&index));
+    let previous = read_previous_index(index_path, emit_receipt)?.map(|index| render(&index));
     let expected = previous.as_deref().unwrap_or(incoming_summary);
     if !recognized_bytes(&existing, expected.as_bytes())
         && !receipt::records_file(receipt_path, path)?
@@ -304,11 +312,15 @@ pub(super) fn recognized_bytes(existing: &[u8], expected: &[u8]) -> bool {
         .all(|((actual, generated), marker)| actual == generated || actual == marker)
 }
 
-fn read_previous_index(path: &Path) -> Result<Option<ArtifactIndex>> {
+fn read_previous_index(path: &Path, emit_receipt: bool) -> Result<Option<ArtifactIndex>> {
     match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_file() => {
-            Ok(serde_json::from_slice(&fs::read(path)?).ok())
-        }
+        Ok(metadata) if metadata.file_type().is_file() => match fs::read(path) {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes).ok()),
+            // A plain writer can retry the same operation against its own
+            // rendering. Receipt writers must still be able to hash the index.
+            Err(e) if !emit_receipt && e.kind() == std::io::ErrorKind::PermissionDenied => Ok(None),
+            Err(e) => Err(e.into()),
+        },
         Ok(_) => Err(AiOzempicError::ArtifactValidation(format!(
             "previous index is not a regular file: {}",
             path.display()
