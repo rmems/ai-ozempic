@@ -33,6 +33,13 @@ fn check_mounted_rerun(root: &std::path::Path) {
             if "$cli" smoke-grok1 --manifest "$3" --output-root "$out" \
                 --block 1 --dry-run --emit-receipt > "$root/log" 2>&1; then exit 1; fi
             grep -q 'cannot replace mounted output' "$root/log"
+            cp "$3" "$root/input.json"
+            touch "$out/manifest.used.json"
+            mount --bind "$root/input.json" "$out/manifest.used.json"
+            if "$cli" convert-grok1 --manifest "$root/input.json" --output-root "$out" \
+                --dry-run --emit-receipt > "$root/conversion.log" 2>&1; then exit 1; fi
+            grep -q 'input manifest aliases the manifest copy' "$root/conversion.log"
+            cmp "$3" "$root/input.json"
         "#,
             "receipt-mount",
         ])

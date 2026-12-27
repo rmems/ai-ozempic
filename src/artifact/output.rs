@@ -183,6 +183,13 @@ fn prepare_existing_copy(
     group: u32,
 ) -> Result<PreparedCopy> {
     use std::os::unix::fs::MetadataExt;
+    // A bind mount can expose the source under a second path with nlink == 1.
+    let input = source.metadata()?;
+    if (input.dev(), input.ino()) == (previous.dev(), previous.ino()) {
+        return Err(AiOzempicError::ArtifactValidation(
+            "input manifest aliases the manifest copy".into(),
+        ));
+    }
     let existing = previous.mode() & 0o777;
     let mut allowed = mode & existing;
     if previous.gid() != group {
