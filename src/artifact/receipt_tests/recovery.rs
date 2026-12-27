@@ -139,6 +139,12 @@ fn interrupted_summary_transitions_allow_retry_at_every_byte() {
     for i in 0..marker.len() {
         bytes[i] = summary[i];
         assert!(output::recognized_bytes(&bytes, summary));
+        // Interrupt invalidation again after every possible prefix.
+        let mut retry = bytes.clone();
+        for (j, byte) in marker.iter().enumerate() {
+            retry[j] = *byte;
+            assert!(output::recognized_bytes(&retry, summary));
+        }
     }
     bytes.push(b'!');
     assert!(!output::recognized_bytes(&bytes, summary));

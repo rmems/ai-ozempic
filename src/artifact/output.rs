@@ -280,8 +280,8 @@ fn recognize_previous_summary(
     Ok(())
 }
 
-// An interrupted overwrite can leave either header partially written.
-// Accept only a transition between the known summary and our marker.
+// Each interrupted retry can replace a different prefix. Every header
+// byte must still come from the marker or the matching generated summary.
 pub(super) fn recognized_bytes(existing: &[u8], expected: &[u8]) -> bool {
     if existing == expected || existing == INCOMPLETE {
         return true;
@@ -293,13 +293,11 @@ pub(super) fn recognized_bytes(existing: &[u8], expected: &[u8]) -> bool {
     if existing.get(n..) != expected.get(n..) || existing.len() < n {
         return false;
     }
-    let header = &expected[..n];
-    let actual = &existing[..n];
-    partial_header(actual, header, INCOMPLETE) || partial_header(actual, INCOMPLETE, header)
-}
-
-fn partial_header(actual: &[u8], old: &[u8], new: &[u8]) -> bool {
-    (1..actual.len()).any(|i| actual[..i] == new[..i] && actual[i..] == old[i..])
+    existing[..n]
+        .iter()
+        .zip(expected)
+        .zip(INCOMPLETE)
+        .all(|((actual, generated), marker)| actual == generated || actual == marker)
 }
 
 fn read_previous_index(path: &Path) -> Result<Option<ArtifactIndex>> {
