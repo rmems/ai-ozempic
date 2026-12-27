@@ -93,9 +93,3 @@ jobs:
 
       - name: Unit tests (ordered text inputs)
         run: python3 -m unittest scripts.test_grok1_ordered_inputs -v
-
-      - name: Codex co-author hook contract
-        run: |
-          jq empty .codex/hooks.json
-          bash -n .codex/hooks/*.sh
-          bash .codex/hooks/test-coauthor-hooks.sh

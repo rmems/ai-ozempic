@@ -2,7 +2,7 @@
 
 This file provides instructions and context for AI coding agents working on this project.
 
-**Claude Code project pack:** `.claude/` (rules, commands, skills, agents, cloud-safe hooks).
+**Claude Code project pack:** `.claude/` (rules, commands, skills, agents).
 
 ## Issue tracking (source of truth)
 
@@ -99,7 +99,7 @@ cargo doc --no-deps --features cli,myelin --locked
 # + the twenty python3 -m unittest lines above
 for f in scripts/*.sh; do bash -n "$f"; done
 # GH #98 also made these blocking in CI (.github/workflows/lint.yml):
-shellcheck scripts/*.sh .codex/hooks/*.sh
+shellcheck scripts/*.sh
 actionlint
 
 # CLI smoke
@@ -169,7 +169,6 @@ context for new work — they are listed here as *history*, not as open items.
 
 - Anthropic-managed VM (Ubuntu, Rust preinstalled). Repo clone only — **no** home checkpoints.
 - Customize packages via **claude.ai cloud environment** setup script (not a repo Dockerfile).
-- SessionStart runs `scripts/claude-session-start.sh`.
 - Multi-GiB quant experiments need local machine or Remote Control.
 
 ### Multi-agent environment handoff
@@ -189,7 +188,6 @@ context for new work — they are listed here as *history*, not as open items.
 | `.claude/skills/` | Deep playbooks for quantize + structural V2 |
 | `.claude/agents/goz1-reviewer.md` | Review specialist |
 | `.codex/agents/goz1-reviewer.toml` | Codex counterpart of the same reviewer |
-| `scripts/claude-session-start.sh` | Cloud-safe SessionStart / PreCompact |
 
 **`.claude/` is the single source for rules and skills.** Other agent surfaces
 (`.codex/`, `.cursor/`, `.devin/`) should *reference* those files, not copy them.

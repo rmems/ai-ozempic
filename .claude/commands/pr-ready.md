@@ -30,7 +30,7 @@ for f in scripts/*.sh; do bash -n "$f"; done
 # Linters -- blocking in CI via .github/workflows/lint.yml (GH #98 / #101).
 # Omitting these is the most common way a "green" local run disagrees with CI.
 ruff check scripts/                      # pip install 'ruff==0.15.14'
-shellcheck scripts/*.sh .codex/hooks/*.sh
+shellcheck scripts/*.sh
 actionlint
 ```
 
