@@ -41,4 +41,29 @@ fn unreadable_staged_summary_preserves_the_previous_bundle() {
     }
     assert_eq!(fs::read(&receipt).unwrap() == saved, retry.is_err());
     verify_artifact_receipt(&receipt).unwrap();
+    check_plain_reruns();
+}
+
+fn check_plain_reruns() {
+    let dir = tempfile::tempdir().unwrap();
+    let _restore = RestoreMask(umask(Mode::from_bits_truncate(0o477)));
+    for block in [0, 1] {
+        let result = grok_ozempic::artifact::smoke_grok1(SmokeOptions {
+            checkpoint: None,
+            manifest: Path::new("dissect/grok-1/baseline.json"),
+            block,
+            include_embedding: false,
+            include_final_norm: false,
+            output_root: dir.path(),
+            dry_run: true,
+        });
+        if rustix::process::geteuid().is_root() {
+            result.unwrap();
+        } else {
+            let err = result.unwrap_err();
+            assert!(err.to_string().contains("Permission denied"), "{err}");
+            assert!(!dir.path().join("smoke.summary.md").exists());
+            assert!(!dir.path().join("smoke.index.json").exists());
+        }
+    }
 }
