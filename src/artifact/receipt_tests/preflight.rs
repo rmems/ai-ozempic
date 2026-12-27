@@ -401,3 +401,39 @@ fn private_manifest_stays_private_on_creation_and_overwrite() {
         fs::set_permissions(&copy, fs::Permissions::from_mode(0o644)).unwrap();
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn only_receipt_emission_needs_readable_sidecars() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = write_manifest(dir.path());
+    let options = |block| SmokeOptions {
+        checkpoint: None,
+        manifest: &manifest,
+        output_root: dir.path(),
+        block,
+        include_embedding: false,
+        include_final_norm: false,
+        dry_run: true,
+    };
+    smoke_grok1_with_receipt(options(0)).unwrap();
+    let receipt = dir.path().join("smoke.receipt.json");
+    let warnings = dir.path().join("smoke.warnings.json");
+    let summary = dir.path().join("smoke.summary.md");
+    let saved = fs::read(&summary).unwrap();
+    let original = fs::metadata(&warnings).unwrap().permissions();
+    fs::set_permissions(&warnings, fs::Permissions::from_mode(0o200)).unwrap();
+    // Privileged test runners may still be able to read an owner-write-only file.
+    if fs::File::open(&warnings).is_err() {
+        let error = smoke_grok1_with_receipt(options(1)).unwrap_err();
+        assert!(error.to_string().contains("hashing"));
+        assert_eq!(fs::read(&summary).unwrap(), saved);
+        fs::set_permissions(&warnings, original).unwrap();
+        verify_artifact_receipt(&receipt).unwrap();
+        fs::set_permissions(&warnings, fs::Permissions::from_mode(0o200)).unwrap();
+    }
+    smoke_grok1(options(1)).unwrap();
+    assert!(!receipt.exists());
+    assert_ne!(fs::read(summary).unwrap(), saved);
+}
