@@ -21,11 +21,6 @@ fn manifest_precedence_matches_output_protection() {
     ] {
         for (output, error, diagnostic_path) in [
             (expected, "collides with classification manifest", expected),
-            (
-                "Cargo.toml/legacy.json",
-                "collides with classification manifest",
-                "Cargo.toml/legacy.json",
-            ),
             ("Cargo.toml/unused.goz1", "manifest I/O error", expected),
         ] {
             let result = Command::new(env!("CARGO_BIN_EXE_ai-ozempic"))
@@ -42,6 +37,35 @@ fn manifest_precedence_matches_output_protection() {
             );
         }
     }
+}
+
+#[test]
+fn inactive_manifest_does_not_reserve_a_missing_output_or_lose_existing_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = || {
+        Command::new(env!("CARGO_BIN_EXE_ai-ozempic"))
+            .current_dir(dir.path())
+            .env("AI_OZEMPIC_MANIFEST", "primary.json")
+            .env("GROK_OZEMPIC_MANIFEST", "backup.json")
+            .args([
+                "quantize-goz1",
+                "--input-dir",
+                ".",
+                "--output",
+                "backup.json",
+            ])
+            .output()
+            .unwrap()
+    };
+    let missing = run();
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("primary.json"));
+    let backup = dir.path().join("backup.json");
+    std::fs::write(&backup, b"saved").unwrap();
+    let existing = run();
+    assert!(!existing.status.success());
+    assert!(String::from_utf8_lossy(&existing.stderr).contains("configured fallback manifest"));
+    assert_eq!(std::fs::read(backup).unwrap(), b"saved");
 }
 
 #[cfg(target_os = "linux")]

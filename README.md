@@ -64,6 +64,10 @@ Manifest **resolution** precedence (`stream::resolve_manifest`) is:
 3. embedded Grok-1 baseline **only if** `use_embedded_baseline` / `--use-embedded-baseline` (opt-in; default off)
 4. If no manifest resolves (`Ok(None)`), **selection** falls back to the legacy `router_patterns` heuristic (not part of `resolve_manifest` itself)
 
+Only the selected path controls classification. To prevent accidental data loss,
+the packer also refuses to overwrite existing fallback manifests. An unused
+environment path that does not exist does not reserve an output name.
+
 ---
 
 ### Streaming three-pass quantization pipeline

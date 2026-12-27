@@ -39,13 +39,9 @@ fn same_inode_if_both_exist(a: &Path, b: &Path) -> bool {
 
 #[cfg(windows)]
 fn same_inode_if_both_exist(a: &Path, b: &Path) -> bool {
-    fn identity(path: &Path) -> std::io::Result<(u64, u64)> {
-        use std::os::windows::fs::OpenOptionsExt;
-        let handle = std::fs::OpenOptions::new().access_mode(0).open(path)?;
-        let info = winapi_util::file::information(&handle)?;
-        Ok((info.volume_serial_number(), info.file_index()))
-    }
-    matches!((identity(a), identity(b)), (Ok(a), Ok(b)) if a == b)
+    // Prefer FileIdInfo's 128-bit identifier (including ReFS). The library
+    // falls back to a legacy ID on file systems without FileIdInfo support.
+    matches!((file_id::get_file_id(a), file_id::get_file_id(b)), (Ok(a), Ok(b)) if a == b)
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -77,11 +73,22 @@ pub(super) fn reject_input_weight_collisions(inputs: &[PathBuf], output: &Path) 
 
 /// Protect both configured manifest paths during migration, including the legacy fallback.
 pub fn reject_manifest_collisions(output: &Path, manifest: Option<&Path>) -> Result<()> {
-    if let Some(path) = manifest {
-        reject_manifest_collision(output, path)?;
+    let mut configured = manifest
+        .into_iter()
+        .map(Path::to_owned)
+        .chain(manifest_env_paths());
+    if let Some(selected) = configured.next() {
+        reject_manifest_collision(output, &selected)?;
     }
-    for path in manifest_env_paths() {
-        reject_manifest_collision(output, &path)?;
+    // An inactive path does not participate in classification. Still avoid
+    // destroying a real fallback manifest if the user reuses its filename.
+    for backup in configured {
+        if same_file_identity(&backup, output) && backup.try_exists()? {
+            return Err(AiOzempicError::InvalidConfig(format!(
+                "--output would overwrite a configured fallback manifest ({})",
+                backup.display()
+            )));
+        }
     }
     Ok(())
 }
@@ -122,6 +129,9 @@ mod tests {
         if !create_test_link(&weight, &alias) {
             return;
         }
+        let other = dir.join("other.npy");
+        fs::write(&other, b"payload").unwrap();
+        assert!(!same_file_identity(&weight, &other));
         assert!(same_file_identity(&weight, &alias));
         let err = reject_input_weight_collisions(&[weight], &alias).unwrap_err();
         assert!(
