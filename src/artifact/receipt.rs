@@ -294,9 +294,7 @@ pub(super) fn clear_previous_output(
     previous: OutputPermissions,
     receipt_path: &Path,
     summary_path: &Path,
-    index_path: &Path,
-) -> Result<OutputPermissions> {
-    let publication = recovery_permissions(&previous, index_path)?;
+) -> Result<()> {
     for (path, permissions) in [
         (receipt_path, previous.receipt),
         (summary_path, previous.summary),
@@ -305,7 +303,7 @@ pub(super) fn clear_previous_output(
             fs::remove_file(path)?;
         }
     }
-    Ok(publication)
+    Ok(())
 }
 
 fn recognize_emitter_receipt(path: &Path, summary: &Path, emitted: &[&str]) -> Result<()> {
@@ -342,7 +340,7 @@ fn is_sha256(value: &str) -> bool {
             .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn recovery_permissions(
+pub(super) fn recovery_permissions(
     previous: &OutputPermissions,
     index_path: &Path,
 ) -> Result<OutputPermissions> {
