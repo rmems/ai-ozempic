@@ -15,7 +15,12 @@ pub(in crate::artifact) fn reject_file_mount(output: &Path) -> Result<()> {
 }
 
 fn mount_id(path: &Path) -> Result<u64> {
-    if let Ok(info) = statx(CWD, path, AtFlags::empty(), StatxFlags::MNT_ID)
+    let info = statx(CWD, path, AtFlags::empty(), StatxFlags::MNT_ID);
+    resolve_mount_id(path, info)
+}
+
+fn resolve_mount_id(path: &Path, info: rustix::io::Result<rustix::fs::Statx>) -> Result<u64> {
+    if let Ok(info) = info
         && info.stx_mask & StatxFlags::MNT_ID.bits() != 0
     {
         return Ok(info.stx_mnt_id);
@@ -53,5 +58,12 @@ mod tests {
         let expected = mount_id(dir.path()).unwrap();
         assert_eq!(mount_id_from_fd(&file).unwrap(), expected);
         assert_eq!(mount_id_from_fd(dir.path()).unwrap(), expected);
+        let unsupported = Err(rustix::io::Errno::NOSYS);
+        assert_eq!(resolve_mount_id(&file, unsupported).unwrap(), expected);
+        if let Ok(mut info) = statx(CWD, &file, AtFlags::empty(), StatxFlags::MNT_ID) {
+            info.stx_mask &= !StatxFlags::MNT_ID.bits();
+            info.stx_mnt_id = expected.wrapping_add(1);
+            assert_eq!(resolve_mount_id(&file, Ok(info)).unwrap(), expected);
+        }
     }
 }
