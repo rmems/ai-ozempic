@@ -3,6 +3,7 @@ use super::*;
 use serde_json::json;
 
 mod preflight;
+mod recovery;
 
 #[test]
 fn portable_artifact_receipt_survives_move_and_rejects_same_size_tampering() {

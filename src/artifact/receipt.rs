@@ -155,11 +155,34 @@ fn link_count(path: &Path, _metadata: &fs::Metadata) -> std::io::Result<u64> {
     Ok(winapi_util::file::information(&file)?.number_of_links())
 }
 
+// A file mount can be writable but cannot be replaced by rename. Comparing
+// mount IDs also covers bind mounts on the same filesystem.
+#[cfg(target_os = "linux")]
+pub(super) fn reject_file_mount(output: &Path) -> Result<()> {
+    use rustix::fs::{AtFlags, CWD, StatxFlags, statx};
+    let mount_id = |path: &Path| -> std::io::Result<u64> {
+        let info = statx(CWD, path, AtFlags::empty(), StatxFlags::MNT_ID)?;
+        if info.stx_mask & StatxFlags::MNT_ID.bits() == 0 {
+            return Err(std::io::Error::other("cannot determine output mount ID"));
+        }
+        Ok(info.stx_mnt_id)
+    };
+    if mount_id(output)? != mount_id(output.parent().expect("output directory"))? {
+        return Err(GrokOzempicError::ArtifactValidation(format!(
+            "cannot replace mounted output: {}",
+            output.display()
+        )));
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 pub(super) fn check_replacement_access(path: &Path, metadata: &fs::Metadata) -> Result<()> {
     use std::os::unix::fs::MetadataExt;
     #[cfg(target_os = "linux")]
     reject_acl(path, "system.posix_acl_access")?;
+    #[cfg(target_os = "linux")]
+    reject_file_mount(path)?;
     let probe = tempfile::NamedTempFile::new_in(path.parent().expect("output directory"))?;
     let new = probe.as_file().metadata()?;
     if (metadata.uid(), metadata.gid()) != (new.uid(), new.gid()) {
