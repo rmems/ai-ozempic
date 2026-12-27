@@ -12,7 +12,7 @@
 //! (or **safetensors**) first. Python **pickle** is not supported.
 
 mod paths;
-pub use paths::reject_output_path_collisions;
+pub use paths::reject_manifest_collisions;
 
 use std::{
     collections::BTreeMap,
@@ -309,11 +309,8 @@ pub struct ShardStats {
 /// Keep input files stable until the run finishes. Both passes read file-backed
 /// memory, and truncating a mapped shard can interrupt the process.
 pub fn run_quantization(config: &QuantizationConfig) -> Result<Vec<ShardStats>> {
-    reject_output_path_collisions(
-        Path::new(&config.input_dir),
-        Path::new(&config.output_path),
-        config.manifest_path.as_deref(),
-    )?;
+    let output = Path::new(&config.output_path);
+    reject_manifest_collisions(output, config.manifest_path.as_deref())?;
     let dissect_manifest = resolve_manifest(config)?;
     maybe_warn_router_patterns_deprecated(dissect_manifest.as_ref(), config);
 
@@ -326,6 +323,7 @@ pub fn run_quantization(config: &QuantizationConfig) -> Result<Vec<ShardStats>> 
                     config.input_dir
                 )));
             }
+            paths::reject_input_weight_collisions(&shards, output)?;
             build_manifest_safetensors(&shards, dissect_manifest.as_ref(), config)?
         }
         QuantizationInputFormat::NpyDir => {
@@ -336,6 +334,7 @@ pub fn run_quantization(config: &QuantizationConfig) -> Result<Vec<ShardStats>> 
                     config.input_dir
                 )));
             }
+            paths::reject_input_weight_collisions(&paths, output)?;
             build_manifest_npy(&paths, dissect_manifest.as_ref(), config)?
         }
     };
@@ -1031,6 +1030,22 @@ mod tests {
         let raw = [0x00u8, 0x00];
         let result = bf16_bytes_to_f32(&raw);
         assert_eq!(result[0], 0.0f32);
+    }
+
+    #[test]
+    fn safetensors_preflight_checks_only_collected_shards() {
+        let _env = test_manifest_env::Guard::unset();
+        let dir = tempfile::tempdir().unwrap();
+        let shard = dir.path().join("input.safetensors");
+        write_safetensors_f32(&shard, &[("weights", &[2], &[1., -1.])]);
+        let output = dir.path().join("overwrite.NPY");
+        fs::write(&output, b"old output").unwrap();
+        run_quantization(&safetensors_config(dir.path(), &output)).unwrap();
+        crate::verify_pack_file(&output).unwrap();
+        let saved = fs::read(&shard).unwrap();
+        let err = run_quantization(&safetensors_config(dir.path(), &shard)).unwrap_err();
+        assert!(err.to_string().contains("collides with input weight"));
+        assert_eq!(fs::read(shard).unwrap(), saved);
     }
 
     #[test]

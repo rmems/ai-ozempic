@@ -1,6 +1,6 @@
 //! `quantize-goz1` command: GOZ1 packing via `run_quantization`.
 
-use ai_ozempic::core::stream::{manifest_env_path, reject_output_path_collisions};
+use ai_ozempic::core::stream::{manifest_env_path, reject_manifest_collisions};
 use ai_ozempic::core::weight_pack::TENSOR_TERNARY;
 use ai_ozempic::types::{
     QuantizationConfig, QuantizationInputFormat, quantize_goz1_config, validate_gif_threshold,
@@ -86,7 +86,7 @@ fn validate_goz1_cli_paths(
     // The library owns preflight. Preserve the more specific collision diagnostic
     // for native paths that cannot be represented in QuantizationConfig.
     if paths.is_err() {
-        reject_output_path_collisions(input_dir, output, manifest)?;
+        reject_manifest_collisions(output, manifest)?;
     }
     paths
 }

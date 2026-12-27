@@ -53,19 +53,6 @@ fn same_inode_if_both_exist(_a: &Path, _b: &Path) -> bool {
     false
 }
 
-fn is_quantize_weight_file(path: &Path) -> bool {
-    // Use OsStr extension (not full file_name UTF-8) so non-UTF-8 basenames with
-    // ASCII ".npy"/".safetensors" still participate in collision checks — matching
-    // stream::collect_*_shards which filter via Path::extension.
-    match path.extension().and_then(|ext| ext.to_str()) {
-        Some(ext) => {
-            let ext = ext.to_ascii_lowercase();
-            ext == "npy" || ext == "safetensors"
-        }
-        None => false,
-    }
-}
-
 fn reject_manifest_collision(output: &Path, manifest: &Path) -> Result<()> {
     if same_file_identity(manifest, output) {
         return Err(AiOzempicError::InvalidConfig(format!(
@@ -76,14 +63,9 @@ fn reject_manifest_collision(output: &Path, manifest: &Path) -> Result<()> {
     Ok(())
 }
 
-fn weight_collides_with_output(path: &Path, output: &Path) -> bool {
-    path.is_file() && is_quantize_weight_file(path) && same_file_identity(path, output)
-}
-
-fn reject_input_weight_collisions(input_dir: &Path, output: &Path) -> Result<()> {
-    for entry in std::fs::read_dir(input_dir)? {
-        let path = entry?.path();
-        if weight_collides_with_output(&path, output) {
+pub(super) fn reject_input_weight_collisions(inputs: &[PathBuf], output: &Path) -> Result<()> {
+    for path in inputs {
+        if same_file_identity(path, output) {
             return Err(AiOzempicError::InvalidConfig(format!(
                 "--output collides with input weight file {}; refuse to truncate quantization input",
                 path.display()
@@ -93,19 +75,15 @@ fn reject_input_weight_collisions(input_dir: &Path, output: &Path) -> Result<()>
     Ok(())
 }
 
-/// Reject `--output` when it would overwrite an input weight file or a configured manifest.
-pub fn reject_output_path_collisions(
-    input_dir: &Path,
-    output: &Path,
-    manifest: Option<&Path>,
-) -> Result<()> {
+/// Protect both configured manifest paths during migration, including the legacy fallback.
+pub fn reject_manifest_collisions(output: &Path, manifest: Option<&Path>) -> Result<()> {
     if let Some(path) = manifest {
         reject_manifest_collision(output, path)?;
     }
     for path in manifest_env_paths() {
         reject_manifest_collision(output, &path)?;
     }
-    reject_input_weight_collisions(input_dir, output)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -145,7 +123,7 @@ mod tests {
             return;
         }
         assert!(same_file_identity(&weight, &alias));
-        let err = reject_input_weight_collisions(dir, &alias).unwrap_err();
+        let err = reject_input_weight_collisions(&[weight], &alias).unwrap_err();
         assert!(
             err.to_string().contains("collides"),
             "expected collision, got {err}"
@@ -164,15 +142,13 @@ mod tests {
         name.extend_from_slice(b".safetensors");
         let weight = dir.join(OsString::from_vec(name));
         fs::write(&weight, b"payload").unwrap();
-        assert!(
-            is_quantize_weight_file(&weight),
-            "ASCII extension must match even when basename is non-UTF-8"
-        );
+        let collected = super::super::collect_safetensor_shards(dir.to_str().unwrap()).unwrap();
+        assert_eq!(collected, std::slice::from_ref(&weight));
         let alias = dir.join("out.goz1");
         if !create_test_link(&weight, &alias) {
             return;
         }
-        let err = reject_input_weight_collisions(dir, &alias).unwrap_err();
+        let err = reject_input_weight_collisions(&collected, &alias).unwrap_err();
         assert!(
             err.to_string().contains("collides"),
             "expected collision for non-UTF-8 weight hard-link, got {err}"
@@ -186,7 +162,7 @@ mod tests {
         let manifest = dir.join("m.json");
         fs::write(&manifest, b"{}").unwrap();
         let abs = manifest.canonicalize().unwrap();
-        let err = reject_output_path_collisions(dir, &abs, Some(&abs)).unwrap_err();
+        let err = reject_manifest_collisions(&abs, Some(&abs)).unwrap_err();
         assert!(
             err.to_string().contains("collides"),
             "expected cli manifest collision, got {err}"
