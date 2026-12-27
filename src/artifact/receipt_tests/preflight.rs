@@ -476,7 +476,7 @@ fn plain_smoke_reuses_summary_in_a_nonwritable_directory() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let dir = tempfile::tempdir().unwrap();
     let manifest = write_manifest(dir.path());
-    let run = |block| {
+    let run = |block, dry_run| {
         smoke_grok1(SmokeOptions {
             checkpoint: None,
             manifest: &manifest,
@@ -484,16 +484,16 @@ fn plain_smoke_reuses_summary_in_a_nonwritable_directory() {
             block,
             include_embedding: false,
             include_final_norm: false,
-            dry_run: true,
+            dry_run,
         })
     };
-    run(0).unwrap();
+    run(0, true).unwrap();
     let summary = dir.path().join("smoke.summary.md");
     let before = fs::metadata(&summary).unwrap();
     let original = fs::metadata(dir.path()).unwrap().permissions();
     fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
     let restricted = tempfile::NamedTempFile::new_in(dir.path()).is_err();
-    let rerun = run(1);
+    let rerun = run(1, true);
     fs::set_permissions(dir.path(), original).unwrap();
     assert_eq!(
         fs::read_to_string(&summary).unwrap(),
@@ -501,22 +501,21 @@ fn plain_smoke_reuses_summary_in_a_nonwritable_directory() {
     );
     if restricted {
         assert_eq!(fs::metadata(&summary).unwrap().ino(), before.ino());
+        let index = dir.path().join("smoke.index.json");
+        let saved = (fs::read(&summary).unwrap(), fs::read(&index).unwrap());
+        for dry_run in [false, true] {
+            if dry_run {
+                fs::remove_file(dir.path().join("smoke.warnings.json")).unwrap();
+            }
+            let mode = fs::metadata(dir.path()).unwrap().permissions();
+            fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
+            let failed = run(2, dry_run);
+            fs::set_permissions(dir.path(), mode).unwrap();
+            assert!(failed.is_err());
+            assert_eq!(fs::read(&summary).unwrap(), saved.0);
+            assert_eq!(fs::read(&index).unwrap(), saved.1);
+        }
     }
-
-    if restricted {
-        let mode = fs::metadata(dir.path()).unwrap().permissions();
-        fs::remove_file(dir.path().join("smoke.warnings.json")).unwrap();
-        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
-        let interrupted = run(2);
-        fs::set_permissions(dir.path(), mode).unwrap();
-        assert!(interrupted.is_err());
-    } else {
-        // Elevated runners can still create files in a 0555 directory.
-        let file = fs::OpenOptions::new().write(true).open(&summary).unwrap();
-        output::mark_incomplete(&file).unwrap();
-        fs::write(dir.path().join("smoke.index.json"), b"{").unwrap();
-    }
-    assert!(!fs::read_to_string(&summary).unwrap().contains("PASS"));
-    let retry = run(2).unwrap();
+    let retry = run(2, true).unwrap();
     assert_eq!(fs::read_to_string(summary).unwrap(), smoke_summary(&retry));
 }
