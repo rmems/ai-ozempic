@@ -238,3 +238,18 @@ fn interrupted_summary_retries_with_a_write_only_index() {
     assert!(run(1).is_err());
     assert_eq!(fs::read(&path).unwrap(), b"unrelated");
 }
+
+#[test]
+fn failed_summary_removal_keeps_receipt_evidence() {
+    let root = tempfile::tempdir().unwrap();
+    let receipt = root.path().join("smoke.receipt.json");
+    fs::write(&receipt, b"evidence").unwrap();
+    let permissions = fs::metadata(&receipt).unwrap().permissions();
+    let previous = receipt::OutputPermissions {
+        receipt: Some(permissions.clone()),
+        summary: Some(permissions),
+    };
+    // A directory makes removal fail on privileged and unprivileged runners.
+    receipt::clear_previous_output(previous, &receipt, root.path()).unwrap_err();
+    assert_eq!(fs::read(receipt).unwrap(), b"evidence");
+}
