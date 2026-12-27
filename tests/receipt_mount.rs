@@ -126,3 +126,45 @@ fn restricted_runner_only_skips_known_namespace_setup_errors() {
         "smoke-grok1: Operation not permitted"
     ));
 }
+
+#[test]
+fn unreadable_staged_summary_preserves_the_previous_bundle() {
+    let root = tempfile::tempdir().unwrap();
+    let out = root.path().join("bundle");
+    let args = [
+        "smoke-grok1",
+        "--manifest",
+        MANIFEST,
+        "--dry-run",
+        "--emit-receipt",
+        "--block",
+    ];
+    let first = Command::new(CLI)
+        .args(args)
+        .args(["0", "--output-root"])
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(first.status.success());
+    let receipt = out.join("smoke.receipt.json");
+    let saved = fs::read(&receipt).unwrap();
+    let retry = Command::new("sh")
+        .args(["-c", r#"umask 0400; exec "$@""#, "masked"])
+        .arg(CLI)
+        .args(args)
+        .args(["1", "--output-root"])
+        .arg(&out)
+        .output()
+        .unwrap();
+    // Privileged processes can still reopen a mode-0200 file.
+    if !retry.status.success() {
+        assert!(String::from_utf8_lossy(&retry.stderr).contains("Permission denied"));
+        assert_eq!(fs::read(&receipt).unwrap(), saved);
+    }
+    let verified = Command::new(CLI)
+        .args(["verify-artifact-receipt", "--receipt"])
+        .arg(receipt)
+        .output()
+        .unwrap();
+    assert!(verified.status.success());
+}

@@ -8,7 +8,7 @@ use std::fs;
 use std::io::{Seek, Write};
 use std::path::{Path, PathBuf};
 
-const INCOMPLETE: &[u8] = b"ai-ozempic: metadata publication incomplete\n";
+pub(super) const INCOMPLETE: &[u8] = b"ai-ozempic: metadata publication incomplete\n";
 const MANIFEST_COPY: &str = "manifest.used.json";
 
 pub(super) struct Outputs {
@@ -94,23 +94,20 @@ impl Outputs {
             .copy_manifest
             .then(|| prepare_copy(manifest, &root.join(MANIFEST_COPY)))
             .transpose()?;
-        let permissions = invalidate_then_publish(copy, || {
-            if let Some(file) = &writer {
-                mark_incomplete(file)?;
-            }
-            receipt::clear_previous_output(previous, &receipt_path, &summary_path, &index_file)
+        let permissions = receipt::recovery_permissions(&previous, &index_file)?;
+        let publication =
+            Summary::prepare(&summary_path, writer, permissions.summary, emit_receipt)?;
+        invalidate_then_publish(copy, || {
+            publication.invalidate(previous, &receipt_path, &summary_path)
         })?;
         self.write_metadata(root, index, warnings)?;
         finish_metadata_outputs(
             root,
             index,
             emit_receipt.then_some(receipt_path),
-            Summary {
-                name: self.summary,
-                text: summary,
-                writer,
-            },
-            permissions,
+            (self.summary, summary),
+            publication,
+            permissions.receipt,
             emitted,
         )
     }
@@ -129,13 +126,13 @@ impl Outputs {
 
 pub(super) fn invalidate_then_publish(
     copy: Option<PreparedCopy>,
-    invalidate: impl FnOnce() -> Result<receipt::OutputPermissions>,
-) -> Result<receipt::OutputPermissions> {
-    let permissions = invalidate()?;
+    invalidate: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    invalidate()?;
     if let Some(copy) = copy {
         copy.publish()?;
     }
-    Ok(permissions)
+    Ok(())
 }
 
 // Retain the existing inode when its access mode is already suitable.
@@ -269,14 +266,11 @@ fn recognize_previous_summary(
     render: fn(&ArtifactIndex) -> String,
 ) -> Result<()> {
     let existing = fs::read(path)?;
-    if existing == INCOMPLETE {
-        return Ok(());
-    }
-    let matches_summary = match read_previous_index(index_path)? {
-        Some(index) => existing == render(&index).as_bytes(),
-        None => existing == incoming_summary.as_bytes(),
-    };
-    if !matches_summary && !receipt::records_file(receipt_path, path)? {
+    let previous = read_previous_index(index_path)?.map(|index| render(&index));
+    let expected = previous.as_deref().unwrap_or(incoming_summary);
+    if !recognized_bytes(&existing, expected.as_bytes())
+        && !receipt::records_file(receipt_path, path)?
+    {
         return Err(GrokOzempicError::ArtifactValidation(format!(
             "existing file does not match the previous generated summary: {}; restore {} or use another output directory",
             path.display(),
@@ -284,6 +278,28 @@ fn recognize_previous_summary(
         )));
     }
     Ok(())
+}
+
+// An interrupted overwrite can leave either header partially written.
+// Accept only a transition between the known summary and our marker.
+pub(super) fn recognized_bytes(existing: &[u8], expected: &[u8]) -> bool {
+    if existing == expected || existing == INCOMPLETE {
+        return true;
+    }
+    let n = INCOMPLETE.len();
+    if let Some(tail) = existing.strip_prefix(INCOMPLETE) {
+        return expected.get(n..).is_some_and(|body| body.starts_with(tail));
+    }
+    if existing.get(n..) != expected.get(n..) || existing.len() < n {
+        return false;
+    }
+    let header = &expected[..n];
+    let actual = &existing[..n];
+    partial_header(actual, header, INCOMPLETE) || partial_header(actual, INCOMPLETE, header)
+}
+
+fn partial_header(actual: &[u8], old: &[u8], new: &[u8]) -> bool {
+    (1..actual.len()).any(|i| actual[..i] == new[..i] && actual[i..] == old[i..])
 }
 
 fn read_previous_index(path: &Path) -> Result<Option<ArtifactIndex>> {
@@ -305,6 +321,16 @@ pub(super) fn publish_file(
     permissions: Option<fs::Permissions>,
     write: impl FnOnce(&mut fs::File) -> Result<()>,
 ) -> Result<()> {
+    let mut staged = stage_file(path, permissions)?;
+    write(staged.as_file_mut())?;
+    staged.persist(path).map_err(|error| error.error)?;
+    Ok(())
+}
+
+fn stage_file(
+    path: &Path,
+    permissions: Option<fs::Permissions>,
+) -> Result<tempfile::NamedTempFile> {
     let root = path
         .parent()
         .expect("output is placed inside the output root");
@@ -320,28 +346,61 @@ pub(super) fn publish_file(
     };
     #[cfg(not(unix))]
     let _ = permissions;
-    let mut staged = builder.tempfile_in(root)?;
-    write(staged.as_file_mut())?;
-    staged.persist(path).map_err(|error| error.error)?;
-    Ok(())
+    Ok(builder.tempfile_in(root)?)
 }
 
-struct Summary {
-    name: &'static str,
-    text: String,
-    writer: Option<fs::File>,
+enum Summary {
+    InPlace(fs::File),
+    Staged(tempfile::NamedTempFile),
 }
 
 impl Summary {
-    fn publish(self, path: &Path, permissions: Option<fs::Permissions>) -> Result<()> {
-        if let Some(mut file) = self.writer {
-            file.set_len(0)?;
-            file.write_all(self.text.as_bytes())?;
-            return Ok(());
+    fn prepare(
+        path: &Path,
+        writer: Option<fs::File>,
+        permissions: Option<fs::Permissions>,
+        hash: bool,
+    ) -> Result<Self> {
+        if let Some(file) = writer {
+            return Ok(Self::InPlace(file));
         }
-        publish_file(path, permissions, |file| {
-            Ok(file.write_all(self.text.as_bytes())?)
-        })
+        let staged = stage_file(path, permissions)?;
+        if hash {
+            // The effective mode includes the caller's umask. Check the actual
+            // staged inode before discarding a previously verified receipt.
+            fs::File::open(staged.path())?;
+        }
+        Ok(Self::Staged(staged))
+    }
+
+    fn invalidate(
+        &self,
+        previous: receipt::OutputPermissions,
+        receipt_path: &Path,
+        summary_path: &Path,
+    ) -> Result<()> {
+        if let Self::InPlace(file) = self {
+            mark_incomplete(file)?;
+        }
+        receipt::clear_previous_output(previous, receipt_path, summary_path)
+    }
+
+    fn publish(self, path: &Path, text: &[u8]) -> Result<()> {
+        match self {
+            Self::InPlace(mut file) => {
+                // Keep the marker until the entire body has been written.
+                let (header, body) = text.split_at(INCOMPLETE.len());
+                file.seek(std::io::SeekFrom::Start(INCOMPLETE.len() as u64))?;
+                file.write_all(body)?;
+                file.rewind()?;
+                file.write_all(header)?;
+            }
+            Self::Staged(mut staged) => {
+                staged.write_all(text)?;
+                staged.persist(path).map_err(|error| error.error)?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -349,8 +408,9 @@ fn finish_metadata_outputs(
     output_root: &Path,
     index: &ArtifactIndex,
     receipt_path: Option<PathBuf>,
-    summary: Summary,
-    permissions: receipt::OutputPermissions,
+    summary: (&'static str, String),
+    publication: Summary,
+    permissions: Option<fs::Permissions>,
     mut emitted: Vec<&str>,
 ) -> Result<()> {
     if !index.dry_run {
@@ -364,13 +424,13 @@ fn finish_metadata_outputs(
         })?;
         emitted.push(meta);
     }
-    let summary_path = output_root.join(summary.name);
-    let name = summary.name;
-    summary.publish(&summary_path, permissions.summary)?;
+    let (name, text) = summary;
+    let summary_path = output_root.join(name);
+    publication.publish(&summary_path, text.as_bytes())?;
     emitted.push(name);
     if let Some(path) = receipt_path {
         let result = receipt::build(output_root, index.dry_run, &emitted)
-            .and_then(|receipt| receipt::publish(&path, &receipt, permissions.receipt));
+            .and_then(|receipt| receipt::publish(&path, &receipt, permissions));
         if let Err(error) = result {
             fs::remove_file(summary_path).map_err(|cleanup| {
                 GrokOzempicError::ArtifactValidation(format!(
