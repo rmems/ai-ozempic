@@ -12,7 +12,12 @@ out of the default queue.
    for one repository, PR number, head SHA and base SHA. Verify who can cause
    it to publish and how it revokes stale evidence. In a separately reviewed
    configuration change, replace `number=0` with its app-qualified success
-   check. An unqualified commit status can be written by other publishers.
+  check. An unqualified commit status can be written by other publishers.
+  Qualify the ordinary case where Qlty emits no usage warning as well. Have
+  the publisher verify absence from the complete head status and check-run
+  lists before allowing that case. An API error, unknown conclusion or
+  unexpected publisher must hold. The draft accepts only an observed Qlty
+  result and holds when the usage status is absent.
 2. In CodeFactor, confirm import, analysis on `main` and PRs, the badge,
    and a successful `CodeFactor` run from `codefactor-io` on the draft head.
    Keep security, complexity and duplication checks enabled. Build output

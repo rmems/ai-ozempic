@@ -41,14 +41,9 @@ queue_rules:
       - check-success=qlty check
       - check-success=@qltysh/qlty check
       - check-success=@qltysh/qlty fmt
+      # Until the review publisher can positively verify an absent warning,
+      # accept only the two observed outcomes from Qlty itself.
       - or:
-          - and:
-              - check-success!=qlty usage
-              - check-pending!=qlty usage
-              - check-failure!=qlty usage
-              - check-neutral!=qlty usage
-              - check-skipped!=qlty usage
-              - check-stale!=qlty usage
           - check-success=@qltysh/qlty usage
           - check-pending=@qltysh/qlty usage
       - check-success=@blocksorg/Blocks PR Review
