@@ -39,6 +39,7 @@ from typing import Any
 
 # Sibling module; this script's own directory is sys.path[0] when run
 # directly, and the test modules insert scripts/ explicitly.
+from grok1_multiblock_evidence import read_evidence_json
 from json_canonical import canonical_json
 
 try:
@@ -487,10 +488,10 @@ def _best_effort_clear_p0_staging(out: Path) -> None:
 
 def _read_json_object(path: Path) -> dict[str, Any]:
     try:
-        value = json.loads(path.read_text(encoding="utf-8"))
+        value = read_evidence_json(path)
     except FileNotFoundError as exc:
         raise ArtifactError("invalid_evidence", [f"missing artifact: {path}"]) from exc
-    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         raise ArtifactError(
             "invalid_evidence", [f"unreadable or malformed artifact {path}: {exc}"]
         ) from exc

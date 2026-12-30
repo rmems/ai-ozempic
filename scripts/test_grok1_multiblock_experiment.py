@@ -1771,6 +1771,76 @@ class RemedyV3DecisionTests(unittest.TestCase):
             _validate_v2_cli(args)
 
 
+class ComparisonEvidenceTests(unittest.TestCase):
+    def test_archived_secondary_metrics_preserve_ranking(self) -> None:
+        archive = Path(__file__).resolve().parents[1] / "reports/grok-1-expert-precision-remedy-v4"
+        primary = json.loads((archive / "metrics.json").read_text(encoding="utf-8"))
+        paths = [
+            archive / arm / "metrics.json"
+            for arm in ("int4-baseline", "int4-channel-alpha-123")
+        ]
+        payloads, errors = multiblock._load_comparison_payloads(paths)
+        self.assertEqual(errors, [])
+        comparison = multiblock.assemble_remedy_v4_comparison(
+            primary["chain"],
+            payloads,
+            primary_provenance=primary["provenance"],
+            load_errors=errors,
+        )
+        self.assertEqual(comparison["validation_errors"], [])
+        self.assertEqual(comparison["ranking"]["winner"], V4_SECONDARY_ARM)
+        decision = multiblock.decide_remedy_v4(comparison)
+        self.assertEqual(decision["decision"], primary["decision"]["decision"])
+
+    def test_malformed_secondary_metrics_block_ranking(self) -> None:
+        baseline = _v4_secondary_payload(_v4_chain(V4_INT4_BASELINE_ARM))
+        p1 = _v4_secondary_payload(_v4_chain(V4_SECONDARY_ARM))
+        raw = json.dumps(p1).encode()
+        # A permissive decoder would keep the final, valid arm label and
+        # ignore an unrelated nonfinite field, making P1 eligible.
+        fields = [
+            b'"arm_label": "wrong"',
+            b'"arm\\u005flabel": "wrong"',
+            b'"note": "\xff"',
+            b'"extra": NaN',
+            b'"extra": Infinity',
+            b'"extra": -Infinity',
+            b'"extra": 1e999',
+            b'"extra": -1e999',
+        ]
+        cases = {
+            field: raw.replace(b'"arm_label"', field + b', "arm_label"', 1)
+            for field in fields
+        }
+        cases[b"duplicate root key"] = b'{"chain": null, ' + raw[1:]
+        with tempfile.TemporaryDirectory() as td:
+            base_path = Path(td) / "baseline.json"
+            base_path.write_text(json.dumps(baseline), encoding="utf-8")
+            p1_path = Path(td) / "p1.json"
+            p1_path.write_bytes(raw)
+            bad = Path(td) / "malformed.json"
+            for case, data in cases.items():
+                with self.subTest(case=case):
+                    bad.write_bytes(data)
+                    # Even a complete set of valid siblings must not mask a load error.
+                    payloads, errors = multiblock._load_comparison_payloads(
+                        [base_path, bad, p1_path]
+                    )
+                    self.assertEqual(payloads, [baseline, p1])
+                    self.assertEqual(len(errors), 1)
+                    self.assertIn(str(bad), errors[0])
+                    comparison = multiblock.assemble_remedy_v4_comparison(
+                        _v4_chain(V4_PRIMARY_ARM),
+                        payloads,
+                        primary_provenance={"implementation": _V4_IMPL},
+                        load_errors=errors,
+                    )
+                    self.assertEqual(comparison["validation"]["global_errors"], errors)
+                    self.assertNotIn("ranking", comparison)
+                    self.assertNotIn("best_remedy_arm", comparison)
+                    self.assertEqual(multiblock.decide_remedy_v4(comparison)["decision"], 4)
+
+
 class RemedyV4DecisionTests(unittest.TestCase):
     """GH #85: INT4 codes × LS channel-α at Grok-1 max context (8192)."""
 
