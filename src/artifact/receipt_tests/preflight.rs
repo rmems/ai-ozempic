@@ -10,6 +10,96 @@ fn create_test_link(source: &Path, link: &Path) -> bool {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn portable_artifact_receipt_allows_fresh_plain_outputs_with_default_acl() {
+    use rustix::fs::{XattrFlags, getxattr, setxattr};
+    use rustix::io::Errno;
+
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = write_manifest(dir.path());
+    for use_smoke in [false, true] {
+        let root = tempfile::tempdir_in(dir.path()).unwrap();
+        // Linux POSIX ACL xattr v2: owner, named user, group, mask, other.
+        let mut acl = 2u32.to_le_bytes().to_vec();
+        for (tag, permissions, id) in [
+            (1u16, 7u16, u32::MAX),
+            (2, 5, 65534),
+            (4, 0, u32::MAX),
+            (16, 5, u32::MAX),
+            (32, 0, u32::MAX),
+        ] {
+            acl.extend(tag.to_le_bytes());
+            acl.extend(permissions.to_le_bytes());
+            acl.extend(id.to_le_bytes());
+        }
+        match setxattr(
+            root.path(),
+            "system.posix_acl_default",
+            &acl,
+            XattrFlags::empty(),
+        ) {
+            Ok(()) => {}
+            Err(Errno::NOTSUP) => return,
+            Err(error) => panic!("cannot set default ACL: {error}"),
+        }
+
+        let run = |emit_receipt| {
+            if use_smoke {
+                let options = SmokeOptions {
+                    checkpoint: None,
+                    manifest: &manifest,
+                    output_root: root.path(),
+                    block: 0,
+                    include_embedding: false,
+                    include_final_norm: false,
+                    dry_run: true,
+                };
+                if emit_receipt {
+                    smoke_grok1_with_receipt(options)
+                } else {
+                    smoke_grok1(options)
+                }
+            } else {
+                let options = ConvertOptions {
+                    checkpoint: None,
+                    manifest: &manifest,
+                    output_root: root.path(),
+                    format: GROK1_ARTIFACT_FORMAT,
+                    protect_routers: true,
+                    protect_norms: true,
+                    dry_run: true,
+                };
+                if emit_receipt {
+                    convert_grok1_with_receipt(options)
+                } else {
+                    convert_grok1(options)
+                }
+            }
+        };
+
+        let error = run(true).unwrap_err().to_string();
+        assert!(error.contains("system.posix_acl_default"), "{error}");
+        assert!(fs::read_dir(root.path()).unwrap().next().is_none());
+        run(false).unwrap();
+        let summary = if use_smoke {
+            "smoke.summary.md"
+        } else {
+            "conversion.summary.md"
+        };
+        let mut inherited = [0u8; 64];
+        assert!(
+            getxattr(
+                root.path().join(summary),
+                "system.posix_acl_access",
+                &mut inherited[..],
+            )
+            .unwrap()
+                > 0
+        );
+    }
+}
+
 #[test]
 fn portable_artifact_receipt_guards_shared_metadata_in_both_directions() {
     let dir = tempfile::tempdir().unwrap();

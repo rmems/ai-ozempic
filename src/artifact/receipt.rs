@@ -256,16 +256,20 @@ pub(super) fn check_previous_outputs(
     emit_receipt: bool,
     recognize_summary: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<(OutputPermissions, Option<fs::File>)> {
-    #[cfg(target_os = "linux")]
-    reject_acl(
-        receipt_path
-            .parent()
-            .expect("receipt has an output directory"),
-        "system.posix_acl_default",
-    )?;
     let receipt = check_previous(receipt_path, false, |path| {
         recognize_emitter_receipt(path, summary_path, emitted)
     })?;
+    // Plain first writes can inherit the directory ACL. Receipt publication
+    // and cleanup need the replacement guarantees of the receipt path.
+    #[cfg(target_os = "linux")]
+    if emit_receipt || receipt.is_some() {
+        reject_acl(
+            receipt_path
+                .parent()
+                .expect("receipt has an output directory"),
+            "system.posix_acl_default",
+        )?;
+    }
     // A plain Unix rerun can update a writable summary even when the
     // directory does not permit creating or removing entries.
     let in_place = cfg!(unix) && !emit_receipt && receipt.is_none();
