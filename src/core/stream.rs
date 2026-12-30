@@ -1295,10 +1295,19 @@ mod tests {
         }
     }
 
+    fn utf8_pack_fixture() -> tempfile::TempDir {
+        let parent = std::env::temp_dir();
+        // QuantizationConfig takes UTF-8 paths. Use a representable fixture
+        // root on Unix when TMPDIR contains bytes outside UTF-8.
+        #[cfg(unix)]
+        let parent = parent.to_str().map_or_else(|| Path::new("/tmp"), Path::new);
+        tempfile::tempdir_in(parent).expect("temporary directory for pack fixture")
+    }
+
     #[test]
     fn mixed_case_backups_are_protected_but_never_packed() {
         let _env = test_manifest_env::Guard::unset();
-        let dir = tempfile::tempdir().unwrap();
+        let dir = utf8_pack_fixture();
         let root = dir.path();
         write_npy_f32(&root.join("matrix.npy"), &[2], &[1., -1.]);
         write_safetensors_f32(
@@ -1323,7 +1332,7 @@ mod tests {
     #[test]
     fn unused_directory_and_loop_do_not_block_valid_shards() {
         let _env = test_manifest_env::Guard::unset();
-        let dir = tempfile::tempdir().unwrap();
+        let dir = utf8_pack_fixture();
         let root = dir.path();
         write_npy_f32(&root.join("matrix.npy"), &[2], &[1., -1.]);
         fs::create_dir(root.join("backup.NPY")).unwrap();
