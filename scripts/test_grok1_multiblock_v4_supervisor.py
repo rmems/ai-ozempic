@@ -2884,13 +2884,15 @@ class SupervisorTests(unittest.TestCase):
             with self.subTest(field=field), tempfile.TemporaryDirectory() as td:
                 args = self._args(Path(td))
 
-                def child(command, **_kwargs):
+                def child(command, current_field=field, **_kwargs):
                     command = list(command)
                     _write_success(command)
                     if _spec_for_command(command).stage == "p1":
                         path = Path(_value(command, "--out")) / "metrics.json"
                         path.write_bytes(
-                            path.read_bytes().replace(b'"arm_label"', field + b', "arm_label"', 1)
+                            path.read_bytes().replace(
+                                b'"arm_label"', current_field + b', "arm_label"', 1
+                            )
                         )
                     return _FakeProcessResult(command, 0, "", "")
 

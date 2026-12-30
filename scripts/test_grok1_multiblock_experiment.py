@@ -1792,6 +1792,53 @@ class ComparisonEvidenceTests(unittest.TestCase):
         decision = multiblock.decide_remedy_v4(comparison)
         self.assertEqual(decision["decision"], primary["decision"]["decision"])
 
+    def test_run_writes_no_ranking_when_a_secondary_file_is_malformed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            out = root / "out"
+            baseline, bad, p1 = (root / name for name in ("baseline.json", "bad.json", "p1.json"))
+            for path, arm in ((baseline, V4_INT4_BASELINE_ARM), (p1, V4_SECONDARY_ARM)):
+                path.write_text(json.dumps(_v4_secondary_payload(_v4_chain(arm))), encoding="utf-8")
+            bad.write_bytes(b'{"extra":1e999}')
+            args = multiblock.build_parser().parse_args(
+                [
+                    "--npy-root",
+                    td,
+                    "--pack-root",
+                    td,
+                    "--embedding-shard",
+                    "unused.npy",
+                    "--embedding-sha256",
+                    "a" * 64,
+                    "--tokens",
+                    "8192",
+                    "--arm",
+                    "int4_channel_alpha",
+                    "--out",
+                    str(out),
+                    "--comparison-metrics",
+                    str(baseline),
+                    "--comparison-metrics",
+                    str(bad),
+                    "--comparison-metrics",
+                    str(p1),
+                ]
+            )
+            with (
+                mock.patch.object(multiblock, "run_chain", return_value=_v4_chain(V4_PRIMARY_ARM)),
+                mock.patch.object(
+                    multiblock, "_provenance", return_value={"implementation": _V4_IMPL}
+                ),
+                mock.patch.object(multiblock, "remedy_metrics_note", return_value="fixture"),
+            ):
+                self.assertEqual(multiblock.run(args), 0)
+            payload = json.loads((out / "metrics.json").read_text(encoding="utf-8"))
+            self.assertEqual(payload["decision"]["decision"], 4)
+            comparison = payload["comparison"]
+            self.assertIn(str(bad), comparison["validation"]["global_errors"][0])
+            self.assertNotIn("ranking", comparison)
+            self.assertNotIn("best_remedy_arm", comparison)
+
     def test_malformed_secondary_metrics_block_ranking(self) -> None:
         baseline = _v4_secondary_payload(_v4_chain(V4_INT4_BASELINE_ARM))
         p1 = _v4_secondary_payload(_v4_chain(V4_SECONDARY_ARM))

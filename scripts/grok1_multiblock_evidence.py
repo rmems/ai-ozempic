@@ -1,4 +1,5 @@
 """Strict JSON decoding for multiblock evidence before arm validation."""
+
 from __future__ import annotations
 
 import json
