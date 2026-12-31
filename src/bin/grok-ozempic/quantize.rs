@@ -267,14 +267,12 @@ fn same_inode_if_both_exist(a: &Path, b: &Path) -> bool {
 
 #[cfg(windows)]
 fn same_inode_if_both_exist(a: &Path, b: &Path) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    match (std::fs::metadata(a), std::fs::metadata(b)) {
-        (Ok(ma), Ok(mb)) => {
-            ma.volume_serial_number() == mb.volume_serial_number()
-                && ma.file_index() == mb.file_index()
-        }
-        _ => false,
+    fn identity(path: &Path) -> std::io::Result<(u64, u64)> {
+        let handle = winapi_util::Handle::from_path_any(path)?;
+        let info = winapi_util::file::information(&handle)?;
+        Ok((info.volume_serial_number(), info.file_index()))
     }
+    matches!((identity(a), identity(b)), (Ok(a), Ok(b)) if a == b)
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -357,22 +355,37 @@ mod tests {
 
     #[test]
     fn path_key_matches_on_canonical_paths() {
-        let dir = tempfile_dir();
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
         let a = dir.join("w.npy");
         fs::write(&a, b"x").unwrap();
         assert!(same_file_identity(&a, &a));
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
+    fn create_test_link(source: &Path, link: &Path) -> bool {
+        match fs::hard_link(source, link) {
+            Ok(()) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::Unsupported => false,
+            #[cfg(windows)]
+            Err(error) if matches!(error.raw_os_error(), Some(1 | 50)) => false,
+            Err(error) => panic!("cannot create hard-link fixture: {error}"),
+        }
+    }
+
+    #[cfg(any(unix, windows))]
     #[test]
     fn hard_link_alias_detected() {
-        let dir = tempfile_dir();
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
         let weight = dir.join("w.npy");
         let alias = dir.join("alias_out.goz1");
         fs::write(&weight, b"payload").unwrap();
-        std::fs::hard_link(&weight, &alias).unwrap();
+        if !create_test_link(&weight, &alias) {
+            return;
+        }
         assert!(same_file_identity(&weight, &alias));
-        let err = reject_input_weight_collisions(&dir, &alias).unwrap_err();
+        let err = reject_input_weight_collisions(dir, &alias).unwrap_err();
         assert!(
             err.to_string().contains("collides"),
             "expected collision, got {err}"
@@ -385,7 +398,8 @@ mod tests {
         use std::ffi::OsString;
         use std::os::unix::ffi::OsStringExt;
 
-        let dir = tempfile_dir();
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
         let mut name = b"\xff\xfe_shard".to_vec();
         name.extend_from_slice(b".safetensors");
         let weight = dir.join(OsString::from_vec(name));
@@ -395,8 +409,10 @@ mod tests {
             "ASCII extension must match even when basename is non-UTF-8"
         );
         let alias = dir.join("out.goz1");
-        std::fs::hard_link(&weight, &alias).unwrap();
-        let err = reject_input_weight_collisions(&dir, &alias).unwrap_err();
+        if !create_test_link(&weight, &alias) {
+            return;
+        }
+        let err = reject_input_weight_collisions(dir, &alias).unwrap_err();
         assert!(
             err.to_string().contains("collides"),
             "expected collision for non-UTF-8 weight hard-link, got {err}"
@@ -405,11 +421,12 @@ mod tests {
 
     #[test]
     fn cli_manifest_collision_detected() {
-        let dir = tempfile_dir();
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
         let manifest = dir.join("m.json");
         fs::write(&manifest, b"{}").unwrap();
         let abs = manifest.canonicalize().unwrap();
-        let err = reject_output_path_collisions(&dir, &abs, Some(&abs)).unwrap_err();
+        let err = reject_output_path_collisions(dir, &abs, Some(&abs)).unwrap_err();
         assert!(
             err.to_string().contains("collides"),
             "expected cli manifest collision, got {err}"
@@ -427,7 +444,8 @@ mod tests {
     /// tests (Semgrep unsafe-usage); cover identity via explicit CLI path.
     #[test]
     fn resolved_manifest_path_collides_with_output() {
-        let dir = tempfile_dir();
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
         let manifest = dir.join("env-or-cli.json");
         fs::write(&manifest, b"{}").unwrap();
         let abs = manifest.canonicalize().unwrap();
@@ -441,7 +459,8 @@ mod tests {
 
     #[test]
     fn prepare_loads_saaq_tau_map_into_config() {
-        let dir = tempfile_dir();
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
         let map_path = dir.join("tau.json");
         fs::write(
             &map_path,
@@ -456,13 +475,14 @@ mod tests {
             verify: false,
         };
         let cfg =
-            prepare_quantize_goz1(&dir, &dir.join("out.goz1"), CliInputFormat::Npy, opts).unwrap();
+            prepare_quantize_goz1(dir, &dir.join("out.goz1"), CliInputFormat::Npy, opts).unwrap();
         assert_eq!(cfg.saaq_tau_map.unwrap().lookup("a.b"), Some(0.65));
     }
 
     #[test]
     fn prepare_rejects_bad_saaq_tau_map() {
-        let dir = tempfile_dir();
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
         let map_path = dir.join("bad.json");
         fs::write(
             &map_path,
@@ -476,28 +496,11 @@ mod tests {
             saaq_tau_map: Some(map_path),
             verify: false,
         };
-        let err = prepare_quantize_goz1(&dir, &dir.join("out.goz1"), CliInputFormat::Npy, opts)
+        let err = prepare_quantize_goz1(dir, &dir.join("out.goz1"), CliInputFormat::Npy, opts)
             .unwrap_err();
         assert!(
             err.to_string().contains("SAAQ tau map"),
             "expected saaq map error, got {err}"
         );
-    }
-
-    fn tempfile_dir() -> PathBuf {
-        // Prefer crate target/ over shared OS temp_dir (Semgrep temp-dir).
-        let d = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
-            .join("quantize-collision-tests")
-            .join(format!(
-                "{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
-        fs::create_dir_all(&d).unwrap();
-        d
     }
 }

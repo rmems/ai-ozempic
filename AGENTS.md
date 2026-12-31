@@ -35,17 +35,8 @@ cp -rf source dest          # NOT: cp -r source dest
 
 ## Codex commit attribution
 
-Codex uses repository-local lifecycle hooks under `.codex/`; it does **not**
-install a Git `post-commit` hook that would stamp commits made by the owner or
-other agents.
-
-- Review and trust new or changed project hooks with `/hooks` in Codex.
-- The default trailer identity is defined in `.codex/hooks/coauthor-commit.sh`.
-- Set `CODEX_COAUTHOR="Name <email>"` to override it or
-  `CODEX_COAUTHOR=0` to disable it for a command/session.
-- In a session that started before the hook was added or trusted, pass the
-  trailer explicitly with `git commit --trailer`.
-- Run `.codex/hooks/test-coauthor-hooks.sh` after changing attribution logic.
+When Codex contributes to a commit, pass its standard co-author trailer
+explicitly with `git commit --trailer`. Verify the trailer before pushing.
 
 ## Claude commit attribution
 

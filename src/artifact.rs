@@ -12,6 +12,13 @@ use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
+mod output;
+mod receipt;
+
+pub use receipt::{
+    ArtifactReceipt, ArtifactReceiptFile, ModelPayloadStatus, verify_artifact_receipt,
+};
+
 pub const GROK1_ARTIFACT_FORMAT: &str = "saaq-g1-v0";
 pub const GROK1_ROUTER_SHAPE: [usize; 2] = [GROK1_HIDDEN_DIM, GROK1_EXPERT_COUNT as usize];
 pub const GROK1_ROUTER_ORIENTATION: &str = "d_model_to_experts";
@@ -149,8 +156,21 @@ pub fn validate_ingest_path(
 }
 
 pub fn convert_grok1(options: ConvertOptions<'_>) -> Result<ArtifactIndex> {
-    let manifest = validate_ingest_path(options.manifest, options.checkpoint)?;
-    validate_grok1_manifest_identity(&manifest)?;
+    convert_grok1_inner(options, false)
+}
+
+/// Run the metadata emitter and write a byte receipt for this run's outputs.
+pub fn convert_grok1_with_receipt(options: ConvertOptions<'_>) -> Result<ArtifactIndex> {
+    convert_grok1_inner(options, true)
+}
+
+fn convert_grok1_inner(options: ConvertOptions<'_>, emit_receipt: bool) -> Result<ArtifactIndex> {
+    validate_ingest_path(options.manifest, options.checkpoint)?;
+    reject_manifest_alias(
+        options.manifest,
+        &options.output_root.join(output::CONVERSION.receipt),
+        "receipt output",
+    )?;
     if options.format != GROK1_ARTIFACT_FORMAT {
         return Err(GrokOzempicError::ArtifactValidation(format!(
             "unsupported Grok-1 artifact format: got {}, expected {}",
@@ -161,19 +181,32 @@ pub fn convert_grok1(options: ConvertOptions<'_>) -> Result<ArtifactIndex> {
     let entries = planned_grok1_entries(options.protect_routers, options.protect_norms, None)?;
     validate_full_expected_entries(&entries, options.protect_routers, options.protect_norms)?;
     let index = build_index("full", options.format, options.dry_run, entries);
-    write_conversion_outputs(
+    output::CONVERSION.write(
         options.output_root,
         options.manifest,
         &index,
         &warnings,
-        options.dry_run,
+        emit_receipt,
     )?;
     Ok(index)
 }
 
 pub fn smoke_grok1(options: SmokeOptions<'_>) -> Result<ArtifactIndex> {
-    let manifest = validate_ingest_path(options.manifest, options.checkpoint)?;
-    validate_grok1_manifest_identity(&manifest)?;
+    smoke_grok1_inner(options, false)
+}
+
+/// Run the metadata emitter and write a byte receipt for this run's outputs.
+pub fn smoke_grok1_with_receipt(options: SmokeOptions<'_>) -> Result<ArtifactIndex> {
+    smoke_grok1_inner(options, true)
+}
+
+fn smoke_grok1_inner(options: SmokeOptions<'_>, emit_receipt: bool) -> Result<ArtifactIndex> {
+    validate_ingest_path(options.manifest, options.checkpoint)?;
+    reject_manifest_alias(
+        options.manifest,
+        &options.output_root.join(output::SMOKE.receipt),
+        "receipt output",
+    )?;
     if options.block >= GROK1_BLOCK_COUNT as usize {
         return Err(GrokOzempicError::ArtifactValidation(format!(
             "smoke block {} is outside Grok-1 range 0..{}",
@@ -194,11 +227,12 @@ pub fn smoke_grok1(options: SmokeOptions<'_>) -> Result<ArtifactIndex> {
         options.include_final_norm,
     )?;
     let index = build_index("smoke", GROK1_ARTIFACT_FORMAT, options.dry_run, entries);
-    write_smoke_outputs(
+    output::SMOKE.write(
         options.output_root,
+        options.manifest,
         &index,
         &planned_warnings(),
-        options.dry_run,
+        emit_receipt,
     )?;
     Ok(index)
 }
@@ -259,6 +293,33 @@ pub fn validate_grok1_artifact(
         return Err(GrokOzempicError::ArtifactValidation(message));
     }
     Ok(report)
+}
+
+#[cfg(unix)]
+fn file_identity(path: &Path) -> std::io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    // A bind mount can expose one inode under distinct canonical paths.
+    let metadata = fs::metadata(path)?;
+    Ok((metadata.dev(), metadata.ino()))
+}
+
+#[cfg(not(unix))]
+fn file_identity(path: &Path) -> std::io::Result<PathBuf> {
+    path.canonicalize()
+}
+
+fn reject_manifest_alias(manifest: &Path, output: &Path, description: &str) -> Result<()> {
+    match file_identity(output) {
+        Ok(id) if id == file_identity(manifest)? => {
+            Err(GrokOzempicError::ArtifactValidation(format!(
+                "input manifest aliases the {description}: {}",
+                output.display()
+            )))
+        }
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn validate_grok1_manifest_identity(manifest: &DissectManifest) -> Result<()> {
@@ -327,7 +388,12 @@ fn load_checksums_file(path: &Path) -> Result<BTreeMap<String, String>> {
 }
 
 fn sha256_file(path: &Path) -> Result<String> {
+    Ok(file_digest(path)?.1)
+}
+
+fn file_digest(path: &Path) -> Result<(u64, String)> {
     let mut file = fs::File::open(path)?;
+    let mut byte_count = 0;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 8192];
     loop {
@@ -335,9 +401,10 @@ fn sha256_file(path: &Path) -> Result<String> {
         if read == 0 {
             break;
         }
+        byte_count += read as u64;
         hasher.update(&buf[..read]);
     }
-    Ok(hex_lower(&hasher.finalize()))
+    Ok((byte_count, hex_lower(&hasher.finalize())))
 }
 
 /// Lowercase hex for a digest.
@@ -1253,56 +1320,7 @@ fn planned_warnings() -> Vec<WarningRecord> {
     ]
 }
 
-fn write_conversion_outputs(
-    output_root: &Path,
-    manifest_path: &Path,
-    index: &ArtifactIndex,
-    warnings: &[WarningRecord],
-    dry_run: bool,
-) -> Result<()> {
-    fs::create_dir_all(output_root)?;
-    fs::copy(manifest_path, output_root.join("manifest.used.json"))?;
-    write_json(output_root.join("artifact.index.json"), index)?;
-    write_json(
-        output_root.join(PLAN_FINGERPRINTS_FILE),
-        &plan_fingerprint_map(index),
-    )?;
-    write_json(output_root.join("warnings.json"), warnings)?;
-    if !dry_run {
-        fs::write(
-            output_root.join("artifact.saaq-g1-v0.meta"),
-            artifact_meta(index),
-        )?;
-    }
-    fs::write(
-        output_root.join("conversion.summary.md"),
-        conversion_summary(index),
-    )?;
-    Ok(())
-}
-
-fn write_smoke_outputs(
-    output_root: &Path,
-    index: &ArtifactIndex,
-    warnings: &[WarningRecord],
-    dry_run: bool,
-) -> Result<()> {
-    fs::create_dir_all(output_root)?;
-    write_json(output_root.join("smoke.index.json"), index)?;
-    write_json(
-        output_root.join(SMOKE_PLAN_FINGERPRINTS_FILE),
-        &plan_fingerprint_map(index),
-    )?;
-    write_json(output_root.join("smoke.warnings.json"), warnings)?;
-    if !dry_run {
-        fs::write(
-            output_root.join("artifact.saaq-g1-v0.meta"),
-            artifact_meta(index),
-        )?;
-    }
-    fs::write(output_root.join("smoke.summary.md"), smoke_summary(index))?;
-    Ok(())
-}
+const ARTIFACT_META_FILE: &str = "artifact.saaq-g1-v0.meta";
 
 fn write_validation_outputs(output_root: &Path, report: &ValidationReport) -> Result<()> {
     fs::create_dir_all(output_root)?;
@@ -1451,23 +1469,23 @@ fn validation_summary(report: &ValidationReport) -> String {
 }
 
 #[cfg(test)]
+mod receipt_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::core::manifest::GROK1_BASELINE_JSON;
     use serde_json::json;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
-    fn temp_dir(name: &str) -> PathBuf {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!("grok_ozempic_{name}_{stamp}"));
-        fs::create_dir_all(&path).expect("temp dir");
-        path
+    pub(super) fn temp_dir(name: &str) -> PathBuf {
+        tempfile::Builder::new()
+            .prefix(name)
+            .tempdir()
+            .expect("temporary artifact test directory")
+            .keep()
     }
 
-    fn write_manifest(dir: &Path) -> PathBuf {
+    pub(super) fn write_manifest(dir: &Path) -> PathBuf {
         let path = dir.join("manifest.json");
         fs::write(&path, GROK1_BASELINE_JSON).expect("manifest write");
         path
