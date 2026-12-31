@@ -1,0 +1,65 @@
+# RM-185. The activation hold is documented in docs/merge-queue.md.
+merge_queue:
+  queue_controls_comment: false
+  max_parallel_checks: 1
+
+queue_rules:
+  - name: default
+    merge_method: squash
+    batch_size: 1
+    max_checks_retries: 0
+    queue_conditions: &qualified
+      # No real PR has number zero. Replace only with a verified,
+      # publisher-qualified review check bound to this PR, head and base.
+      - number=0
+      - base=main
+      - label=mergify-ready
+      - -draft
+      - -closed
+      - -conflict
+      - '#commits-behind=0'
+      - '#review-requested=0'
+      - '#changes-requested-reviews-by=0'
+      - '#review-threads-unresolved=0'
+      - check-success=@github-actions/fmt / clippy / test
+      - check-success=@github-actions/export script unittests
+      - check-success=@github-actions/shellcheck
+      - check-success=@github-actions/actionlint
+      - check-success=@github-actions/ruff
+      - check-success=@github-actions/Security audit
+      - check-success=@github-actions/Codecov Upload
+      - check-success=@codecov/codecov/patch
+      - check-success=@github-actions/qodana
+      - check-success=@github-actions/Qodana for Python
+      - check-success=CodeFactor
+      - check-success=@codefactor-io/CodeFactor
+      - check-success=@codacy-production/Codacy Static Code Analysis
+      - 'check-success=@aikido-pr-checks-us/Aikido Security: check code'
+      - 'check-success=@aikido-pr-checks/Aikido Security: check code'
+      # Qlty publishes commit statuses. Verify creator and report contents
+      # during head qualification, including the reason for a pending usage status.
+      - check-success=qlty check
+      - check-success=@qltysh/qlty check
+      - check-success=@qltysh/qlty fmt
+      # Until the review publisher can positively verify an absent warning,
+      # accept only the two observed outcomes from Qlty itself.
+      - or:
+          - check-success=@qltysh/qlty usage
+          - check-pending=@qltysh/qlty usage
+      - check-success=@blocksorg/Blocks PR Review
+      - check-success=@kilo-code-bot/Kilo Code Review
+      - check-success=@coderabbitai/CodeRabbit
+      - check-success=@cubic-dev-ai/cubic · AI code reviewer
+      - check-success=@mergestorm-vortex/vortex-v2
+      - check-success=@amazon-q-developer/Amazon Q Developer
+      - check-success=@sentry/Seer Code Review
+    merge_conditions: *qualified
+
+commands_restrictions:
+  queue:
+    conditions: &owner_request
+      - sender=rmems
+      - sender-permission>=write
+      - and: *qualified
+  requeue:
+    conditions: *owner_request

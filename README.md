@@ -1,5 +1,7 @@
 # grok-ozempic
 
+[![CodeFactor grade](https://www.codefactor.io/repository/github/rmems/ai-ozempic/badge)](https://www.codefactor.io/repository/github/rmems/ai-ozempic)
+
 > **Project status:** I’m taking a break from this repository while I build a better understanding of machine learning. I plan to return when I’m ready to continue the work.
 
 **Experimental out-of-core Grok-1 quantization with measured routing and residual-fidelity tradeoffs.**
