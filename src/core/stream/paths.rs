@@ -50,21 +50,23 @@ pub(super) fn open_output(
     output: &Path,
     manifest: Option<&Path>,
     weights: &[PathBuf],
+    extension: &str,
 ) -> Result<std::fs::File> {
     if output.is_symlink() && !output.try_exists()? {
-        return open_target(&path_key(output), manifest, weights);
+        return open_target(&path_key(output), manifest, weights, extension);
     }
-    open_target(output, manifest, weights)
+    open_target(output, manifest, weights, extension)
 }
 
 fn open_target(
     output: &Path,
     manifest: Option<&Path>,
     weights: &[PathBuf],
+    extension: &str,
 ) -> Result<std::fs::File> {
     let (file, created) = open_without_truncation(output)?;
     let check = reject_manifest_collisions(output, manifest)
-        .and_then(|_| check_open_file(&file, manifest, weights));
+        .and_then(|_| check_open_file(&file, manifest, weights, extension));
     if let Err(error) = check {
         if created {
             rollback_empty_output(&file, output, &error)?;
@@ -118,21 +120,28 @@ fn check_open_file(
     file: &std::fs::File,
     manifest: Option<&Path>,
     weights: &[PathBuf],
+    extension: &str,
 ) -> Result<()> {
-    let manifests = manifest
+    let mut manifests = manifest
         .into_iter()
         .map(Path::to_owned)
         .chain(manifest_env_paths());
+    if let Some(selected) = manifests.next() {
+        reject_open_alias(file, &selected, "classification manifest", false)?;
+    }
     for path in manifests {
-        reject_open_alias(file, &path, "classification manifest")?;
+        reject_open_alias(file, &path, "classification manifest", true)?;
     }
     for path in weights {
-        reject_open_alias(file, path, "input weight file")?;
+        let unselected = path.extension().is_none_or(|ext| ext != extension);
+        reject_open_alias(file, path, "input weight file", unselected)?;
     }
     Ok(())
 }
 
-fn reject_open_alias(file: &std::fs::File, path: &Path, kind: &str) -> Result<()> {
+fn reject_open_alias(file: &std::fs::File, path: &Path, kind: &str, inactive: bool) -> Result<()> {
+    #[cfg(not(unix))]
+    let _ = inactive;
     match matches_handle(file, path) {
         Ok(true) => Err(AiOzempicError::InvalidConfig(format!(
             "--output collides with {kind} ({})",
@@ -145,6 +154,12 @@ fn reject_open_alias(file: &std::fs::File, path: &Path, kind: &str) -> Result<()
                 std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
             ) =>
         {
+            Ok(())
+        }
+        // Unlike a dangling link, a loop cannot start resolving to the
+        // newly created output. Selected inputs still report the error.
+        #[cfg(unix)]
+        Err(e) if inactive && e.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error()) => {
             Ok(())
         }
         Err(e) => Err(e.into()),
@@ -266,10 +281,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let link = dir.path().join("latest.goz1");
         std::os::unix::fs::symlink("run.goz1", &link).unwrap();
-        drop(open_output(&link, None, &[]).unwrap());
+        drop(open_output(&link, None, &[], "npy").unwrap());
         assert!(link.is_symlink());
         assert!(dir.path().join("run.goz1").is_file());
-        drop(open_output(Path::new("/dev/null"), None, &[]).unwrap());
+        drop(open_output(Path::new("/dev/null"), None, &[], "npy").unwrap());
     }
 
     #[cfg(unix)]
@@ -282,7 +297,7 @@ mod tests {
         let file = fs::OpenOptions::new().write(true).open(&output).unwrap();
         fs::rename(&output, &manifest).unwrap();
         fs::write(&output, b"new").unwrap();
-        assert!(check_open_file(&file, Some(&manifest), &[]).is_err());
+        assert!(check_open_file(&file, Some(&manifest), &[], "npy").is_err());
         assert_eq!(fs::read(manifest).unwrap(), b"policy");
     }
 
@@ -293,7 +308,7 @@ mod tests {
         let output = dir.path().join("out");
         let weight = dir.path().join("backup.NPY");
         std::os::unix::fs::symlink("out", &weight).unwrap();
-        let err = open_output(&output, None, &[weight]).unwrap_err();
+        let err = open_output(&output, None, &[weight], "npy").unwrap_err();
         assert!(err.to_string().contains("input weight file"));
         assert!(!output.exists());
     }
@@ -303,7 +318,7 @@ mod tests {
         let aliases = configured.try_exists().unwrap();
         fs::remove_file(output).unwrap();
         for _ in 0..2 {
-            let result = open_output(output, Some(configured), &[]);
+            let result = open_output(output, Some(configured), &[], "npy");
             if aliases {
                 assert!(result.unwrap_err().to_string().contains("collides"));
                 assert!(!output.exists());

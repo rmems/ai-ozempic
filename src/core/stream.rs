@@ -418,7 +418,8 @@ pub fn run_quantization(config: &QuantizationConfig) -> Result<Vec<ShardStats>> 
     }
     append_grok1_arch_metadata(&mut metadata);
 
-    let out_file = open_pack_output(config, weights, extension)?;
+    let out_file =
+        paths::open_output(output, config.manifest_path.as_deref(), &weights, extension)?;
     let mut out_writer = BufWriter::new(out_file);
 
     let mut stream = PackStreamWriter::begin(&mut out_writer, &metadata, &headers)?;
@@ -710,33 +711,6 @@ fn push_classified_entry(
         gif_threshold,
     });
     Ok(())
-}
-
-fn open_pack_output(
-    config: &QuantizationConfig,
-    weights: Vec<PathBuf>,
-    extension: &str,
-) -> Result<std::fs::File> {
-    #[cfg(unix)]
-    let weights = {
-        let mut weights = weights;
-        // A loop on an unselected backup cannot resolve to the pack.
-        // Keep dangling links: creating the destination may make them valid.
-        weights.retain(|path| {
-            path.extension().is_some_and(|ext| ext == extension)
-                || !std::fs::metadata(path).is_err_and(|e| {
-                    e.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error())
-                })
-        });
-        weights
-    };
-    #[cfg(not(unix))]
-    let _ = extension;
-    paths::open_output(
-        Path::new(&config.output_path),
-        config.manifest_path.as_deref(),
-        &weights,
-    )
 }
 
 fn collect_weights(dir: &Path) -> Result<Vec<PathBuf>> {
@@ -1348,6 +1322,26 @@ mod tests {
             assert!(run_quantization(&config).is_err());
             crate::verify_pack_file(&output).unwrap();
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn inactive_manifest_loop_does_not_block_explicit_manifest() {
+        let dir = utf8_pack_fixture();
+        let root = dir.path();
+        let fallback = root.join("fallback.json");
+        std::os::unix::fs::symlink("fallback.json", &fallback).unwrap();
+        let _env = test_manifest_env::Guard::set(&fallback);
+        write_npy_f32(&root.join("block_000.slot_11.router.npy"), &[2], &[1., -1.]);
+        let output = root.join("weights.goz1");
+        let mut config = base_config(root, &output);
+        config.manifest_path = Some(in_tree_structural_manifest());
+        assert_eq!(run_quantization(&config).unwrap().len(), 1);
+        crate::verify_pack_file(&output).unwrap();
+
+        config.manifest_path = None;
+        assert!(run_quantization(&config).is_err());
+        crate::verify_pack_file(&output).unwrap();
     }
 
     #[test]
