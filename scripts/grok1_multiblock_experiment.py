@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import platform
 import re
@@ -31,6 +30,7 @@ from grok1_block_forward import (  # noqa: E402
     UnresolvedArchitectureError,
 )
 from grok1_block_weights import implementation_commit, sha256_file  # noqa: E402
+from grok1_multiblock_evidence import read_evidence_json  # noqa: E402
 from grok1_multiblock_lib import (  # noqa: E402
     AGENT_LINE,
     BASELINE_64,
@@ -902,8 +902,8 @@ def _load_comparison_payloads(paths: list[Path]) -> tuple[list[dict], list[str]]
     for raw_path in paths:
         path = raw_path.expanduser()
         try:
-            payload = json.loads(path.read_text())
-        except (OSError, json.JSONDecodeError) as exc:
+            payload = read_evidence_json(path)
+        except (OSError, ValueError, RecursionError) as exc:
             errors.append(f"could not load secondary evidence {path}: {exc}")
             continue
         if not isinstance(payload, dict):

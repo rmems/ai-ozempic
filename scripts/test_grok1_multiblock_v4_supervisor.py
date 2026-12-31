@@ -2861,6 +2861,52 @@ class SupervisorTests(unittest.TestCase):
                 self.assertEqual(failure["completed_arms"], [])
                 self.assertEqual(failure["invalid_arms"], ["expert_int4"])
 
+    def test_archived_secondary_artifacts_decode_unchanged(self) -> None:
+        archive = Path(__file__).resolve().parents[1] / "reports/grok-1-expert-precision-remedy-v4"
+        for arm in ("int4-baseline", "int4-channel-alpha-123"):
+            path = archive / arm / "metrics.json"
+            with self.subTest(arm=arm):
+                self.assertEqual(
+                    supervisor._read_json_object(path),
+                    json.loads(path.read_text(encoding="utf-8")),
+                )
+
+    def test_malformed_p1_json_stops_before_primary_ranking(self) -> None:
+        for field in (
+            b'"arm_label": "wrong"',
+            b'"note": "\xff"',
+            b'"extra": NaN',
+            b'"extra": Infinity',
+            b'"extra": -Infinity',
+            b'"extra": 1e999',
+            b'"extra": -1e999',
+        ):
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as td:
+                args = self._args(Path(td))
+
+                def child(command, current_field=field, **_kwargs):
+                    command = list(command)
+                    _write_success(command)
+                    if _spec_for_command(command).stage == "p1":
+                        path = Path(_value(command, "--out")) / "metrics.json"
+                        path.write_bytes(
+                            path.read_bytes().replace(
+                                b'"arm_label"', current_field + b', "arm_label"', 1
+                            )
+                        )
+                    return _FakeProcessResult(command, 0, "", "")
+
+                result, run = self._run(args, child)
+                self.assertEqual(result, supervisor.EXIT_SUPERVISOR_FAILCLOSED)
+                self.assertEqual(run.call_count, 2)
+                failure = self._failure(args)
+                self.assertEqual(failure["failure_class"], "invalid_evidence")
+                self.assertEqual(failure["completed_arms"], ["expert_int4"])
+                self.assertEqual(failure["invalid_arms"], ["expert_int4_channel_alpha_123"])
+                self.assertIn("malformed artifact", failure["comparison"]["validation_errors"][0])
+                self.assertNotIn("ranking", failure["comparison"])
+                self.assertEqual(failure["decision"]["decision"], 4)
+
     def test_malformed_p1_metrics_stop_after_valid_baseline(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             args = self._args(Path(td))
