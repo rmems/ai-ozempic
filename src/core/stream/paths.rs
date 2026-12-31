@@ -157,19 +157,18 @@ fn reject_open_alias(file: &std::fs::File, path: &Path, kind: &str, inactive: bo
             Ok(())
         }
         #[cfg(unix)]
-        Err(e) if inactive && cannot_resolve_alias(path, &e) => Ok(()),
+        Err(e) if inactive && cannot_resolve_alias(&e) => Ok(()),
         Err(e) => Err(e.into()),
     }
 }
 
 #[cfg(unix)]
-fn cannot_resolve_alias(path: &Path, error: &std::io::Error) -> bool {
+fn cannot_resolve_alias(error: &std::io::Error) -> bool {
     use rustix::io::Errno;
     let code = error.raw_os_error();
-    // A loop or an oversized symlink target cannot become resolvable just
+    // A loop or a path that exceeds filesystem limits cannot resolve just
     // because the output was created. Dangling links can, so keep checking them.
-    code == Some(Errno::LOOP.raw_os_error())
-        || (code == Some(Errno::NAMETOOLONG.raw_os_error()) && path.is_symlink())
+    code == Some(Errno::LOOP.raw_os_error()) || code == Some(Errno::NAMETOOLONG.raw_os_error())
 }
 
 #[cfg(unix)]

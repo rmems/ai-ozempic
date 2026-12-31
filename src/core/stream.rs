@@ -1346,7 +1346,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn oversized_inactive_symlink_targets_do_not_block_pack() {
+    fn oversized_inactive_paths_do_not_block_pack() {
         let dir = utf8_pack_fixture();
         let root = dir.path();
         let oversized = "x".repeat(256);
@@ -1354,18 +1354,24 @@ mod tests {
         let fallback = root.join("fallback.json");
         std::os::unix::fs::symlink(&oversized, &backup).unwrap();
         std::os::unix::fs::symlink(&oversized, &fallback).unwrap();
-        let _env = test_manifest_env::Guard::set(&fallback);
         write_npy_f32(&root.join("block_000.slot_11.router.npy"), &[2], &[1., -1.]);
         let output = root.join("weights.goz1");
         let mut config = base_config(root, &output);
-        config.manifest_path = Some(in_tree_structural_manifest());
-        assert_eq!(run_quantization(&config).unwrap().len(), 1);
-        let saved = fs::read(&output).unwrap();
-        crate::verify_pack_file(&output).unwrap();
+        for manifest in [fallback, root.join(&oversized)] {
+            let _env = test_manifest_env::Guard::set(&manifest);
+            config.manifest_path = Some(in_tree_structural_manifest());
+            assert_eq!(run_quantization(&config).unwrap().len(), 1);
+            crate::verify_pack_file(&output).unwrap();
+            let saved = fs::read(&output).unwrap();
 
-        config.manifest_path = None;
-        assert!(run_quantization(&config).is_err());
+            config.manifest_path = None;
+            assert!(run_quantization(&config).is_err());
+            assert_eq!(fs::read(&output).unwrap(), saved);
+        }
+
+        let _env = test_manifest_env::Guard::unset();
         config.manifest_path = Some(in_tree_structural_manifest());
+        let saved = fs::read(&output).unwrap();
         fs::rename(&backup, root.join("selected.npy")).unwrap();
         assert!(run_quantization(&config).is_err());
         assert_eq!(fs::read(&output).unwrap(), saved);
