@@ -1,6 +1,6 @@
 use crate::core::manifest::DissectManifest;
 use crate::core::stream::{GROK1_BLOCK_COUNT, GROK1_EXPERT_COUNT, GROK1_FEED_FORWARD_LENGTH};
-use crate::error::GrokOzempicError;
+use crate::error::AiOzempicError;
 use crate::reports::scan::InventoryScan;
 use crate::reports::schema::{
     ArtifactIR, ArtifactManifest, ExpertBlock, Hyperparameters, InventoryBlock, InventoryBlockKind,
@@ -34,9 +34,9 @@ const GROK1_ROUTER_BYTES: u64 = 12_582_912;
 /// [`build_grok1_spec_ir`] emits the full Grok-1 spec regardless. Partial and
 /// unordered block metadata is explicitly supported; see
 /// `test_manifest_block_metadata_can_be_partial_and_unordered`.
-fn validate_supported_manifest(manifest: &DissectManifest) -> Result<(), GrokOzempicError> {
+fn validate_supported_manifest(manifest: &DissectManifest) -> Result<(), AiOzempicError> {
     if manifest.model.family != GROK1_FAMILY {
-        return Err(GrokOzempicError::InvalidConfig(format!(
+        return Err(AiOzempicError::InvalidConfig(format!(
             "artifact generation currently supports only {GROK1_FAMILY}; got {}",
             manifest.model.family
         )));
@@ -45,13 +45,13 @@ fn validate_supported_manifest(manifest: &DissectManifest) -> Result<(), GrokOze
     let mut seen_blocks = HashSet::new();
     for block in &manifest.blocks {
         if block.index as usize >= GROK1_BLOCK_COUNT as usize {
-            return Err(GrokOzempicError::InvalidConfig(format!(
+            return Err(AiOzempicError::InvalidConfig(format!(
                 "manifest block index {} is outside Grok-1 block range 0..{}",
                 block.index, GROK1_BLOCK_COUNT
             )));
         }
         if !seen_blocks.insert(block.index) {
-            return Err(GrokOzempicError::InvalidConfig(format!(
+            return Err(AiOzempicError::InvalidConfig(format!(
                 "duplicate manifest block index {}",
                 block.index
             )));
@@ -59,7 +59,7 @@ fn validate_supported_manifest(manifest: &DissectManifest) -> Result<(), GrokOze
         if let Some(experts) = block.experts
             && experts as usize != GROK1_EXPERT_COUNT as usize
         {
-            return Err(GrokOzempicError::InvalidConfig(format!(
+            return Err(AiOzempicError::InvalidConfig(format!(
                 "expected {} experts for block {}, got {}",
                 GROK1_EXPERT_COUNT, block.index, experts
             )));
@@ -212,7 +212,7 @@ pub fn build_grok1_spec_ir(
     manifest: &DissectManifest,
     checkpoint: Option<&str>,
     actual_shards: Option<usize>,
-) -> Result<ArtifactIR, GrokOzempicError> {
+) -> Result<ArtifactIR, AiOzempicError> {
     build_artifact_ir(manifest, None, checkpoint, actual_shards)
 }
 
@@ -237,7 +237,7 @@ pub fn build_artifact_ir(
     scan: Option<&InventoryScan>,
     checkpoint: Option<&str>,
     actual_shards: Option<usize>,
-) -> Result<ArtifactIR, GrokOzempicError> {
+) -> Result<ArtifactIR, AiOzempicError> {
     validate_supported_manifest(manifest)?;
 
     // Basic structural information
@@ -297,10 +297,10 @@ fn resolve_checkpoint(
 fn resolve_shard_count(
     actual_shards: Option<usize>,
     scan: Option<&InventoryScan>,
-) -> Result<usize, GrokOzempicError> {
+) -> Result<usize, AiOzempicError> {
     match (actual_shards, scan.map(|s| s.shard_count)) {
         (Some(actual), Some(scanned)) if actual != scanned => {
-            Err(GrokOzempicError::ArtifactValidation(format!(
+            Err(AiOzempicError::ArtifactValidation(format!(
                 "weights-dir shard count {actual} does not match inventory scan shard_count {scanned}"
             )))
         }

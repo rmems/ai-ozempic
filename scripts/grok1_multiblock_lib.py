@@ -1902,8 +1902,8 @@ def _report_header(payload: dict, dec: int, decision_text: str) -> list[str]:
         "",
         f"**Agent:** {AGENT_LINE}",
         "**Design:** Grok Build super-research · **Baseline (#64):** PR #64 / #61",
-        "**Issue:** GH [#68](https://github.com/rmems/grok-ozempic/issues/68) / RM-255",
-        "**Predecessor:** PR [#64](https://github.com/rmems/grok-ozempic/pull/64) / #61",
+        "**Issue:** GH [#68](https://github.com/rmems/ai-ozempic/issues/68) / RM-255",
+        "**Predecessor:** PR [#64](https://github.com/rmems/ai-ozempic/pull/64) / #61",
         f"**Implementation commit:** `{_fmt_commit(payload['provenance'].get('implementation'))}`",
         "",
         "## Decision",
@@ -3852,7 +3852,7 @@ def _remedy_header_lines(prov: dict, dec: int, decision_text: str) -> list[str]:
         "# Expert higher-precision remedies for multi-block residual fidelity",
         "",
         f"**Agent:** {prov.get('agent', REMEDY_AGENT_LINE)}",
-        "**Predecessor:** PR [#72](https://github.com/rmems/grok-ozempic/pull/72) / "
+        "**Predecessor:** PR [#72](https://github.com/rmems/ai-ozempic/pull/72) / "
         "#68 option 3 · **Baseline (#64):** PR #64 / #61",
         f"**Implementation commit:** `{_fmt_commit(prov.get('implementation'))}`",
         "",

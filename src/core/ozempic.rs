@@ -1,7 +1,7 @@
 use half::f16;
 
 use crate::{
-    error::{GrokOzempicError, Result},
+    error::{AiOzempicError, Result},
     types::HybridConfig,
 };
 
@@ -48,9 +48,9 @@ impl OzempicMoE {
             .num_experts
             .checked_mul(self.embedding_dim)
             .and_then(|n| n.checked_mul(2))
-            .ok_or_else(|| GrokOzempicError::InvalidConfig("gate buffer size overflow".into()))?;
+            .ok_or_else(|| AiOzempicError::InvalidConfig("gate buffer size overflow".into()))?;
         if data.len() != need {
-            return Err(GrokOzempicError::DimensionMismatch {
+            return Err(AiOzempicError::DimensionMismatch {
                 expected: need,
                 got: data.len(),
             });
@@ -72,13 +72,13 @@ impl OzempicMoE {
     /// Set the gate weight vector for a single expert.
     pub fn set_expert_weights(&mut self, expert_idx: usize, weights: Vec<f32>) -> Result<()> {
         if expert_idx >= self.num_experts {
-            return Err(GrokOzempicError::ExpertOutOfRange {
+            return Err(AiOzempicError::ExpertOutOfRange {
                 index: expert_idx,
                 num_experts: self.num_experts,
             });
         }
         if weights.len() != self.embedding_dim {
-            return Err(GrokOzempicError::DimensionMismatch {
+            return Err(AiOzempicError::DimensionMismatch {
                 expected: self.embedding_dim,
                 got: weights.len(),
             });
@@ -92,7 +92,7 @@ impl OzempicMoE {
     /// Uses a simple dot-product gate followed by top-k selection and softmax normalization.
     pub fn route(&self, embedding: &[f32]) -> Result<(Vec<usize>, Vec<f32>)> {
         if embedding.len() != self.embedding_dim {
-            return Err(GrokOzempicError::DimensionMismatch {
+            return Err(AiOzempicError::DimensionMismatch {
                 expected: self.embedding_dim,
                 got: embedding.len(),
             });

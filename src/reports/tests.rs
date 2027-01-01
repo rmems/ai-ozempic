@@ -341,3 +341,129 @@ fn scan_backed_ir_accepts_matching_weights_dir_shard_count() {
     assert_eq!(ir.manifest.shards, 770);
     assert_eq!(ir.manifest.checkpoint, "cli-ckpt");
 }
+
+fn reject_change(change: impl FnOnce(&mut ArtifactIR), expected: &str) {
+    let mut ir = create_valid_ir();
+    change(&mut ir);
+    let error = validator::validate_ir(&ir).unwrap_err().to_string();
+    assert!(error.contains(expected), "expected {expected}, got {error}");
+}
+
+#[test]
+fn rejects_inconsistent_grok_dimensions_and_totals() {
+    reject_change(|ir| ir.hyperparameters.d_model += 1, "d_model mismatch");
+    reject_change(|ir| ir.hyperparameters.n_experts += 1, "n_experts mismatch");
+    reject_change(|ir| ir.hyperparameters.n_blocks += 1, "n_blocks mismatch");
+    reject_change(
+        |ir| ir.totals.f32_tensors = usize::MAX,
+        "subtotals overflow",
+    );
+    reject_change(|ir| ir.totals.int8_tensors -= 1, "do not sum");
+    reject_change(
+        |ir| {
+            ir.totals.f32_tensors += 1;
+            ir.totals.int8_tensors -= 1;
+        },
+        "f32 tensor count mismatch",
+    );
+    reject_change(
+        |ir| ir.totals.quant_tensors += 1,
+        "quant tensor count mismatch",
+    );
+    reject_change(|ir| ir.totals.total_elements += 1, "element count mismatch");
+    reject_change(|ir| ir.totals.total_bytes += 1, "byte count mismatch");
+    reject_change(
+        |ir| ir.inventory_kinds[0].kind = "unknown".into(),
+        "must not include unknown",
+    );
+    reject_change(|ir| ir.inventory_kinds.clear(), "Missing inventory kind");
+}
+
+#[test]
+fn rejects_invalid_router_layouts() {
+    reject_change(|ir| ir.routers.clear(), "Router count mismatch");
+    reject_change(|ir| ir.routers[0].block = 64, "Invalid router block index");
+    reject_change(|ir| ir.routers[1].block = 0, "Duplicate router entry");
+    reject_change(
+        |ir| ir.routers[0].experts = 7,
+        "Invalid router experts count",
+    );
+    reject_change(
+        |ir| ir.routers[0].orientation.clear(),
+        "Invalid router orientation",
+    );
+    reject_change(|ir| ir.routers[0].slot = 10, "Invalid router slot");
+    reject_change(
+        |ir| ir.routers[0].structural_name.clear(),
+        "Invalid router structural name",
+    );
+}
+
+#[test]
+fn rejects_invalid_expert_layouts() {
+    reject_change(|ir| ir.expert_blocks.clear(), "Expert block count mismatch");
+    reject_change(
+        |ir| ir.expert_blocks[0].block = 64,
+        "Invalid expert block index",
+    );
+    reject_change(|ir| ir.expert_blocks[1].block = 0, "Duplicate expert block");
+    reject_change(
+        |ir| ir.expert_blocks[0].expert_tensors = 2,
+        "Invalid expert tensors count",
+    );
+    reject_change(|ir| ir.expert_blocks[0].experts = 7, "Invalid expert count");
+    reject_change(
+        |ir| ir.expert_blocks[0].slots.reverse(),
+        "Invalid expert slots",
+    );
+    reject_change(
+        |ir| ir.expert_blocks[0].shapes.clear(),
+        "Invalid expert shape count",
+    );
+}
+
+#[test]
+fn rejects_invalid_manifest_block_declarations() {
+    let mut manifest = embedded_grok1_baseline().unwrap().clone();
+    let block = ManifestBlock {
+        index: 0,
+        experts: Some(8),
+        role: None,
+    };
+    let rejected = |m: &crate::core::manifest::DissectManifest| {
+        detector::build_grok1_spec_ir(m, None, None)
+            .unwrap_err()
+            .to_string()
+    };
+    manifest.blocks = vec![block.clone(), block];
+    assert!(rejected(&manifest).contains("duplicate manifest block"));
+    manifest.blocks[0].index = 64;
+    assert!(rejected(&manifest).contains("outside Grok-1 block range"));
+    manifest.blocks[0].index = 1;
+    manifest.blocks[0].experts = Some(4);
+    assert!(rejected(&manifest).contains("expected 8 experts"));
+    manifest.model.family = "unsupported".into();
+    assert!(rejected(&manifest).contains("supports only grok-1"));
+}
+
+#[test]
+fn report_validation_rejects_missing_empty_and_edited_files() {
+    use super::writer::{validate_report_dir, validate_report_dir_against_ir, write_reports};
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("reports");
+    let ir = create_valid_ir();
+    assert!(validate_report_dir(&output).is_err());
+    assert!(validate_report_dir(dir.path()).is_err());
+    write_reports(&ir, &output).unwrap();
+    validate_report_dir_against_ir(&output, &ir).unwrap();
+    let file = output.join("inventory.md");
+    assert!(validate_report_dir(&file).is_err());
+    for (content, expected) in [(" ", "is empty"), ("edited", "does not match")] {
+        fs::write(&file, content).unwrap();
+        let error = validate_report_dir_against_ir(&output, &ir)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(expected), "{error}");
+    }
+}

@@ -1,10 +1,10 @@
 # Kernel ownership boundary
 
-`grok-ozempic` is the **Grok-1 quantization and orchestration** layer, not a generic CUDA stack.
+`ai-ozempic` is the **Grok-1 quantization and orchestration** layer, not a generic CUDA stack.
 
 | Area | Owner |
 |------|--------|
-| Checkpoint/shard handling, inventory, manifests, GOZ1 container | **grok-ozempic** |
+| Checkpoint/shard handling, inventory, manifests, GOZ1 container | **ai-ozempic** |
 | Ternary bitpacking kernels, packed GEMV/GEMM, SAAQ CUDA, FFI | **myelin-accelerator** |
 
 - `BackendKernel` + `LocalBackend` (CPU) live in `src/core/backend.rs` / `quantizer.rs`.

@@ -1,18 +1,17 @@
-//! CLI binary entrypoint for grok-ozempic.
+//! CLI binary entrypoint for ai-ozempic.
 
 mod artifacts;
 mod quantize;
 
+use ai_ozempic::artifact::{self, ConvertOptions, GROK1_ARTIFACT_FORMAT, SmokeOptions};
+use ai_ozempic::types::QuantizationInputFormat;
 use artifacts::{ArtifactsCommands, cmd_artifacts};
 use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
-use grok_ozempic::artifact::{self, ConvertOptions, GROK1_ARTIFACT_FORMAT, SmokeOptions};
-use grok_ozempic::types::QuantizationInputFormat;
 use quantize::cmd_quantize_goz1;
 use std::path::PathBuf;
 
 #[derive(Parser)]
-#[command(name = "grok-ozempic")]
-#[command(about = "SNN-logic quantization for Grok models", long_about = None)]
+#[command(about, long_about = None)]
 struct Cli {
     #[command(subcommand)]
     command: Commands,

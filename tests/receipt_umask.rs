@@ -1,7 +1,7 @@
 #![cfg(target_os = "linux")]
 //! Keep this test in its own process. The umask affects every thread.
 
-use grok_ozempic::artifact::{SmokeOptions, smoke_grok1_with_receipt, verify_artifact_receipt};
+use ai_ozempic::artifact::{SmokeOptions, smoke_grok1_with_receipt, verify_artifact_receipt};
 use rustix::{fs::Mode, process::umask};
 use std::{fs, path::Path};
 
@@ -57,7 +57,7 @@ fn check_plain_reruns(mask: u32) {
     let dir = tempfile::tempdir().unwrap();
     let _restore = RestoreMask(umask(Mode::from_bits_truncate(mask)));
     for block in [0, 1] {
-        let result = grok_ozempic::artifact::smoke_grok1(SmokeOptions {
+        let result = ai_ozempic::artifact::smoke_grok1(SmokeOptions {
             checkpoint: None,
             manifest: Path::new("dissect/grok-1/baseline.json"),
             block,

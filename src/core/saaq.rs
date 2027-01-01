@@ -56,7 +56,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     core::selection::glob_match,
-    error::{GrokOzempicError, Result},
+    error::{AiOzempicError, Result},
     types::validate_gif_threshold,
 };
 
@@ -113,18 +113,18 @@ impl SaaqTauMap {
 /// non-finite or negative SAAQ value is rejected at load time rather than
 /// reaching the quantizer.
 pub fn load_saaq_tau_map(path: &Path) -> Result<SaaqTauMap> {
-    let bytes = std::fs::read(path).map_err(|source| GrokOzempicError::ManifestIo {
+    let bytes = std::fs::read(path).map_err(|source| AiOzempicError::ManifestIo {
         path: path.display().to_string(),
         source,
     })?;
     let map: SaaqTauMap =
-        serde_json::from_slice(&bytes).map_err(|source| GrokOzempicError::ManifestParse {
+        serde_json::from_slice(&bytes).map_err(|source| AiOzempicError::ManifestParse {
             path: path.display().to_string(),
             source,
         })?;
     for entry in &map.entries {
         validate_gif_threshold(entry.gif_threshold).map_err(|msg| {
-            GrokOzempicError::InvalidConfig(format!(
+            AiOzempicError::InvalidConfig(format!(
                 "saaq-tau-map {} entry {:?}: {}",
                 path.display(),
                 entry.pattern,
@@ -210,7 +210,7 @@ mod tests {
         drop(f);
         let err = load_saaq_tau_map(&path).unwrap_err();
         assert!(
-            matches!(err, GrokOzempicError::InvalidConfig(_)),
+            matches!(err, AiOzempicError::InvalidConfig(_)),
             "negative value should be InvalidConfig, got {err:?}"
         );
         let _ = std::fs::remove_file(&path);

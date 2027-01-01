@@ -1,9 +1,9 @@
 //! xai-dissect manifest ingestion (schema v1).
 //!
-//! `grok-ozempic` consumes JSON manifests produced by the upstream
+//! `ai-ozempic` consumes JSON manifests produced by the upstream
 //! [`xai-dissect`](https://github.com/rmems/xai-dissect) repository to drive
 //! tensor selection and per-tensor precision policy. The manifest is the
-//! single contract between the two repositories; `grok-ozempic` does **not**
+//! single contract between the two repositories; `ai-ozempic` does **not**
 //! depend on `xai-dissect` as a runtime crate.
 //!
 //! See `docs/dissect-manifest.md` for the full schema description.
@@ -17,16 +17,15 @@ use std::{fs, path::Path, sync::OnceLock};
 
 use serde::{Deserialize, Serialize};
 
-use crate::error::{GrokOzempicError, Result};
+use crate::error::{AiOzempicError, Result};
 
 /// The in-tree, non-authoritative reference manifest for Grok-1 embedded
 /// into the binary at build time.
 ///
-/// Used as the last-resort fallback by the manifest precedence chain in
-/// [`crate::core::stream`] when neither
-/// [`crate::types::QuantizationConfig::manifest_path`] nor the
-/// `GROK_OZEMPIC_MANIFEST` environment variable is set. Parsed exactly
-/// once per process via [`embedded_grok1_baseline`].
+/// When opted in, [`crate::core::stream`] uses this baseline only after
+/// [`crate::types::QuantizationConfig::manifest_path`], `AI_OZEMPIC_MANIFEST`
+/// and the legacy `GROK_OZEMPIC_MANIFEST` have supplied no path.
+/// Parsed once per process via [`embedded_grok1_baseline`].
 ///
 /// `xai-dissect` remains the authoritative source of truth; this constant
 /// is a bootstrapping convenience.
@@ -135,7 +134,7 @@ impl DissectManifest {
     ///
     /// Legacy V1 keeps defaults fallthrough. Every other accepted convention
     /// (V2 and HuggingFace-style MoE plugins) is authored for full explicit
-    /// coverage, so a name that matches no rule is [`GrokOzempicError::ManifestV2UnmatchedTensor`].
+    /// coverage, so a name that matches no rule is [`AiOzempicError::ManifestV2UnmatchedTensor`].
     pub fn unmatched_tensors_fail_closed(&self) -> bool {
         uses_exact_inventory_counts(&self.model.tensor_name_convention)
     }
@@ -221,20 +220,20 @@ pub struct ManifestBlock {
 ///
 /// # Errors
 ///
-/// Returns a typed [`GrokOzempicError`] variant rather than a best-effort
+/// Returns a typed [`AiOzempicError`] variant rather than a best-effort
 /// parse if:
 ///
-/// - the file cannot be read ([`GrokOzempicError::ManifestIo`]),
-/// - the JSON is malformed ([`GrokOzempicError::ManifestParse`]),
+/// - the file cannot be read ([`AiOzempicError::ManifestIo`]),
+/// - the JSON is malformed ([`AiOzempicError::ManifestParse`]),
 /// - `schema_version` is not [`MANIFEST_SCHEMA_VERSION`]
-///   ([`GrokOzempicError::ManifestSchemaVersion`]),
+///   ([`AiOzempicError::ManifestSchemaVersion`]),
 /// - `model.tensor_name_convention` is not in
 ///   [`ACCEPTED_NAME_CONVENTIONS`]
-///   ([`GrokOzempicError::ManifestNameConventionMismatch`]).
+///   ([`AiOzempicError::ManifestNameConventionMismatch`]).
 ///
 /// Unknown top-level fields are tolerated.
 pub fn load_manifest(path: &Path) -> Result<DissectManifest> {
-    let bytes = fs::read(path).map_err(|e| GrokOzempicError::ManifestIo {
+    let bytes = fs::read(path).map_err(|e| AiOzempicError::ManifestIo {
         path: path.display().to_string(),
         source: e,
     })?;
@@ -248,20 +247,20 @@ pub fn load_manifest(path: &Path) -> Result<DissectManifest> {
 /// error messages to identify the origin of the bytes.
 pub fn parse_manifest_bytes(bytes: &[u8], label: &str) -> Result<DissectManifest> {
     let manifest: DissectManifest =
-        serde_json::from_slice(bytes).map_err(|e| GrokOzempicError::ManifestParse {
+        serde_json::from_slice(bytes).map_err(|e| AiOzempicError::ManifestParse {
             path: label.to_string(),
             source: e,
         })?;
 
     if manifest.schema_version != MANIFEST_SCHEMA_VERSION {
-        return Err(GrokOzempicError::ManifestSchemaVersion {
+        return Err(AiOzempicError::ManifestSchemaVersion {
             got: manifest.schema_version,
             expected: MANIFEST_SCHEMA_VERSION,
         });
     }
 
     if !is_accepted_name_convention(&manifest.model.tensor_name_convention) {
-        return Err(GrokOzempicError::ManifestNameConventionMismatch {
+        return Err(AiOzempicError::ManifestNameConventionMismatch {
             got: manifest.model.tensor_name_convention.clone(),
             expected: accepted_name_conventions_expected(),
         });
@@ -276,7 +275,7 @@ pub fn parse_manifest_bytes(bytes: &[u8], label: &str) -> Result<DissectManifest
         match p.as_str() {
             "ternary_snn" | "fp16" | "preserve" => {}
             other => {
-                return Err(GrokOzempicError::ManifestInvalidPrecision {
+                return Err(AiOzempicError::ManifestInvalidPrecision {
                     got: other.to_string(),
                 });
             }
@@ -294,8 +293,7 @@ pub fn parse_manifest_bytes(bytes: &[u8], label: &str) -> Result<DissectManifest
 /// ever fails (which would require the CI guard to regress), the error is
 /// returned on every call; parsing is not retried.
 pub fn embedded_grok1_baseline() -> Result<&'static DissectManifest> {
-    static CACHE: OnceLock<std::result::Result<DissectManifest, GrokOzempicError>> =
-        OnceLock::new();
+    static CACHE: OnceLock<std::result::Result<DissectManifest, AiOzempicError>> = OnceLock::new();
     match CACHE.get_or_init(|| {
         parse_manifest_bytes(GROK1_BASELINE_JSON.as_bytes(), "<embedded grok-1 baseline>")
     }) {
@@ -304,30 +302,30 @@ pub fn embedded_grok1_baseline() -> Result<&'static DissectManifest> {
     }
 }
 
-/// Clone a [`GrokOzempicError`] for cases where we hand shared refs out
+/// Clone a [`AiOzempicError`] for cases where we hand shared refs out
 /// of a [`OnceLock`] but still want owned typed errors on the caller side.
 ///
 /// Only the subset of variants that [`parse_manifest_bytes`] can produce
 /// needs real logic; everything else falls through to a best-effort
-/// stringified [`GrokOzempicError::InvalidConfig`].
-fn clone_typed_error(e: &GrokOzempicError) -> GrokOzempicError {
+/// stringified [`AiOzempicError::InvalidConfig`].
+fn clone_typed_error(e: &AiOzempicError) -> AiOzempicError {
     match e {
-        GrokOzempicError::ManifestParse { path, source: _ } => GrokOzempicError::InvalidConfig(
-            format!("embedded grok-1 baseline parse error at {path}"),
-        ),
-        GrokOzempicError::ManifestSchemaVersion { got, expected } => {
-            GrokOzempicError::ManifestSchemaVersion {
+        AiOzempicError::ManifestParse { path, source: _ } => {
+            AiOzempicError::InvalidConfig(format!("embedded grok-1 baseline parse error at {path}"))
+        }
+        AiOzempicError::ManifestSchemaVersion { got, expected } => {
+            AiOzempicError::ManifestSchemaVersion {
                 got: *got,
                 expected: *expected,
             }
         }
-        GrokOzempicError::ManifestNameConventionMismatch { got, expected } => {
-            GrokOzempicError::ManifestNameConventionMismatch {
+        AiOzempicError::ManifestNameConventionMismatch { got, expected } => {
+            AiOzempicError::ManifestNameConventionMismatch {
                 got: got.clone(),
                 expected: expected.clone(),
             }
         }
-        other => GrokOzempicError::InvalidConfig(format!(
+        other => AiOzempicError::InvalidConfig(format!(
             "embedded grok-1 baseline failed to load: {other}"
         )),
     }
@@ -340,7 +338,7 @@ mod tests {
 
     fn write_tmp(name: &str, contents: &str) -> std::path::PathBuf {
         let mut path = std::env::temp_dir();
-        path.push(format!("grok-ozempic-manifest-test-{name}.json"));
+        path.push(format!("ai-ozempic-manifest-test-{name}.json"));
         let mut f = fs::File::create(&path).unwrap();
         f.write_all(contents.as_bytes()).unwrap();
         path
@@ -394,11 +392,11 @@ mod tests {
     #[test]
     fn missing_file_is_manifest_io_error() {
         let mut path = std::env::temp_dir();
-        path.push("grok-ozempic-manifest-test-does-not-exist.json");
+        path.push("ai-ozempic-manifest-test-does-not-exist.json");
         let _ = fs::remove_file(&path);
         let err = load_manifest(&path).unwrap_err();
         assert!(
-            matches!(err, GrokOzempicError::ManifestIo { .. }),
+            matches!(err, AiOzempicError::ManifestIo { .. }),
             "expected ManifestIo, got {err:?}"
         );
     }
@@ -418,7 +416,7 @@ mod tests {
         assert!(
             matches!(
                 err,
-                GrokOzempicError::ManifestSchemaVersion {
+                AiOzempicError::ManifestSchemaVersion {
                     got: 2,
                     expected: 1
                 }
@@ -441,7 +439,7 @@ mod tests {
         let path = write_tmp("convention", json);
         let err = load_manifest(&path).unwrap_err();
         assert!(
-            matches!(err, GrokOzempicError::ManifestNameConventionMismatch { .. }),
+            matches!(err, AiOzempicError::ManifestNameConventionMismatch { .. }),
             "expected ManifestNameConventionMismatch, got {err:?}"
         );
         let _ = fs::remove_file(&path);
@@ -569,7 +567,7 @@ mod tests {
         }"#;
         let err = parse_manifest_bytes(json, "<test>").unwrap_err();
         assert!(
-            matches!(err, GrokOzempicError::ManifestSchemaVersion { got: 99, .. }),
+            matches!(err, AiOzempicError::ManifestSchemaVersion { got: 99, .. }),
             "got {err:?}"
         );
     }
@@ -579,7 +577,7 @@ mod tests {
         let path = write_tmp("malformed", "{ not valid json");
         let err = load_manifest(&path).unwrap_err();
         assert!(
-            matches!(err, GrokOzempicError::ManifestParse { .. }),
+            matches!(err, AiOzempicError::ManifestParse { .. }),
             "expected ManifestParse, got {err:?}"
         );
         let _ = fs::remove_file(&path);
@@ -606,7 +604,7 @@ mod tests {
         assert!(
             matches!(
                 err,
-                GrokOzempicError::ManifestInvalidPrecision { ref got } if got == "bogus_tier"
+                AiOzempicError::ManifestInvalidPrecision { ref got } if got == "bogus_tier"
             ),
             "expected ManifestInvalidPrecision(bogus_tier), got {err:?}"
         );

@@ -11,15 +11,17 @@
 //! **JAX / Flax** checkpoints are not read directly; export tensors to **`.npy`**
 //! (or **safetensors**) first. Python **pickle** is not supported.
 
+mod paths;
+pub use paths::reject_manifest_collisions;
+
 use std::{
     collections::BTreeMap,
-    fs::{self, File},
+    fs,
     io::{BufWriter, Write},
     path::{Path, PathBuf},
 };
 
 use half::f16;
-use memmap2::MmapOptions;
 use safetensors::SafeTensors;
 
 use crate::{
@@ -34,7 +36,7 @@ use crate::{
             TENSOR_TERNARY, TensorRowStats,
         },
     },
-    error::{GrokOzempicError, Result},
+    error::{AiOzempicError, Result},
     types::{QuantizationConfig, QuantizationInputFormat, TensorPrecision},
 };
 
@@ -91,21 +93,31 @@ pub fn append_grok1_arch_metadata(meta: &mut BTreeMap<String, PackMetaValue>) {
 
 /// Environment variable consulted when [`QuantizationConfig::manifest_path`]
 /// is `None`.
-pub const MANIFEST_ENV_VAR: &str = "GROK_OZEMPIC_MANIFEST";
+pub const MANIFEST_ENV_VAR: &str = "AI_OZEMPIC_MANIFEST";
 
-/// Path from `GROK_OZEMPIC_MANIFEST`, or a test-only override.
+/// First nonempty manifest path, preferring `AI_OZEMPIC_MANIFEST`
+/// over the legacy `GROK_OZEMPIC_MANIFEST`.
 ///
 /// Under `cfg(test)`, unit tests inject a path (or force unset) via
 /// `test_manifest_env` so they never call process-wide `set_var` /
 /// `remove_var` (unsafe on Unix when other threads may read the env).
-fn manifest_env_path() -> Option<String> {
+pub fn manifest_env_path() -> Option<PathBuf> {
+    manifest_env_paths().next()
+}
+
+/// Nonempty native paths from both manifest environment variables, in precedence order.
+pub fn manifest_env_paths() -> impl Iterator<Item = PathBuf> {
+    let configured = [MANIFEST_ENV_VAR, "GROK_OZEMPIC_MANIFEST"].map(|key| {
+        std::env::var_os(key)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+    });
     #[cfg(test)]
-    if let Some(forced) = test_manifest_env::current() {
-        return forced;
-    }
-    std::env::var(MANIFEST_ENV_VAR)
-        .ok()
-        .filter(|s| !s.is_empty())
+    let configured = match test_manifest_env::current() {
+        Some(path) => [path, None],
+        None => configured,
+    };
+    configured.into_iter().flatten()
 }
 
 /// Resolve the xai-dissect manifest that governs this `run_quantization`
@@ -114,7 +126,7 @@ fn manifest_env_path() -> Option<String> {
 /// Precedence (first hit wins, errors bubble; no silent fallthrough):
 ///
 /// 1. [`QuantizationConfig::manifest_path`] (explicit caller override).
-/// 2. `GROK_OZEMPIC_MANIFEST` environment variable.
+/// 2. `AI_OZEMPIC_MANIFEST`, then the legacy `GROK_OZEMPIC_MANIFEST` environment variable.
 /// 3. Embedded Grok-1 baseline via [`embedded_grok1_baseline`], but
 ///    **only** when [`QuantizationConfig::use_embedded_baseline`] is
 ///    `true`. This is opt-in so upgrading from phase 1 does not
@@ -126,8 +138,7 @@ fn resolve_manifest(config: &QuantizationConfig) -> Result<Option<DissectManifes
         return Ok(Some(load_manifest(path)?));
     }
     if let Some(env_path) = manifest_env_path() {
-        let p = std::path::PathBuf::from(env_path);
-        return Ok(Some(load_manifest(&p)?));
+        return Ok(Some(load_manifest(&env_path)?));
     }
     if config.use_embedded_baseline {
         // Embedded baseline: clone once so callers own a DissectManifest.
@@ -142,25 +153,26 @@ fn resolve_manifest(config: &QuantizationConfig) -> Result<Option<DissectManifes
 #[cfg(test)]
 mod test_manifest_env {
     use std::cell::RefCell;
+    use std::path::PathBuf;
 
     thread_local! {
         /// `None` = use real process env.
         /// `Some(None)` = force unset.
         /// `Some(Some(path))` = force this path.
-        static OVERRIDE: RefCell<Option<Option<String>>> = const { RefCell::new(None) };
+        static OVERRIDE: RefCell<Option<Option<PathBuf>>> = const { RefCell::new(None) };
     }
 
-    pub(super) fn current() -> Option<Option<String>> {
+    pub(super) fn current() -> Option<Option<PathBuf>> {
         OVERRIDE.with(|c| c.borrow().clone())
     }
 
     /// Restores the previous override on drop (including panic unwind).
     pub(super) struct Guard {
-        prev: Option<Option<String>>,
+        prev: Option<Option<PathBuf>>,
     }
 
     impl Guard {
-        pub(super) fn set(path: impl Into<String>) -> Self {
+        pub(super) fn set(path: impl Into<PathBuf>) -> Self {
             let path = path.into();
             let prev = OVERRIDE.with(|c| c.borrow().clone());
             OVERRIDE.with(|c| *c.borrow_mut() = Some(Some(path)));
@@ -177,7 +189,7 @@ mod test_manifest_env {
     impl Drop for Guard {
         fn drop(&mut self) {
             let prev = self.prev.take();
-            // `prev` was `Option<Option<String>>` stored as the cell value;
+            // `prev` was `Option<Option<PathBuf>>` stored as the cell value;
             // restore it even when it was `None` (no override).
             OVERRIDE.with(|c| *c.borrow_mut() = prev);
         }
@@ -202,7 +214,7 @@ fn maybe_warn_router_patterns_deprecated(
 ) {
     if should_warn_router_patterns_deprecated(manifest, config) {
         eprintln!(
-            "grok-ozempic: router_patterns is set alongside an xai-dissect manifest; \
+            "ai-ozempic: router_patterns is set alongside an xai-dissect manifest; \
              the manifest wins and router_patterns is ignored (deprecated)."
         );
     }
@@ -244,6 +256,7 @@ fn npy_dtype_to_source(dt: NpyDtype) -> SourceDtype {
 
 #[derive(Debug, Clone)]
 struct ManifestEntry {
+    dtype: SourceDtype,
     source_path: PathBuf,
     tensor_name: String,
     shape: Vec<u64>,
@@ -252,6 +265,21 @@ struct ManifestEntry {
 }
 
 impl ManifestEntry {
+    fn check_source(&self, dtype: SourceDtype, shape: &[usize]) -> Result<()> {
+        if dtype != self.dtype
+            || !shape
+                .iter()
+                .map(|&d| d as u64)
+                .eq(self.shape.iter().copied())
+        {
+            return Err(AiOzempicError::InvalidConfig(format!(
+                "tensor {} changed dtype or shape between the manifest and data passes",
+                self.tensor_name
+            )));
+        }
+        Ok(())
+    }
+
     /// True when this tensor is emitted as FP16 bytes in the GOZ1
     /// tensor table (i.e. tagged `TENSOR_F16`).
     ///
@@ -277,36 +305,44 @@ pub struct ShardStats {
     pub avg_sparsity: f32,
 }
 
-/// Run the full out-of-core quantization pipeline described by `config`.
+/// Run the full out-of-core quantization pipeline described by the config.
+///
+/// Keep input files stable until the run finishes. Both passes read file-backed
+/// memory, and truncating a mapped shard can interrupt the process.
 pub fn run_quantization(config: &QuantizationConfig) -> Result<Vec<ShardStats>> {
+    let output = Path::new(&config.output_path);
+    reject_manifest_collisions(output, config.manifest_path.as_deref())?;
     let dissect_manifest = resolve_manifest(config)?;
     maybe_warn_router_patterns_deprecated(dissect_manifest.as_ref(), config);
 
+    let weights = collect_weights(Path::new(&config.input_dir))?;
+    paths::reject_input_weight_collisions(&weights, output)?;
+    let extension = match config.input_format {
+        QuantizationInputFormat::Safetensors => "safetensors",
+        QuantizationInputFormat::NpyDir => "npy",
+    };
+    let selected: Vec<_> = weights
+        .iter()
+        .filter(|path| path.extension().is_some_and(|ext| ext == extension))
+        .cloned()
+        .collect();
+    if selected.is_empty() {
+        return Err(AiOzempicError::InvalidConfig(format!(
+            "no .{extension} files found in '{}'",
+            config.input_dir
+        )));
+    }
     let manifest = match config.input_format {
         QuantizationInputFormat::Safetensors => {
-            let shards = collect_safetensor_shards(&config.input_dir)?;
-            if shards.is_empty() {
-                return Err(GrokOzempicError::InvalidConfig(format!(
-                    "no .safetensors files found in '{}'",
-                    config.input_dir
-                )));
-            }
-            build_manifest_safetensors(&shards, dissect_manifest.as_ref(), config)?
+            build_manifest_safetensors(&selected, dissect_manifest.as_ref(), config)?
         }
         QuantizationInputFormat::NpyDir => {
-            let paths = collect_npy_files(&config.input_dir)?;
-            if paths.is_empty() {
-                return Err(GrokOzempicError::InvalidConfig(format!(
-                    "no .npy files found in '{}'",
-                    config.input_dir
-                )));
-            }
-            build_manifest_npy(&paths, dissect_manifest.as_ref(), config)?
+            build_manifest_npy(&selected, dissect_manifest.as_ref(), config)?
         }
     };
 
     if manifest.is_empty() {
-        return Err(GrokOzempicError::InvalidConfig(
+        return Err(AiOzempicError::InvalidConfig(
             "no quantizable tensors found (all skipped as unsupported dtype?)".into(),
         ));
     }
@@ -329,7 +365,10 @@ pub fn run_quantization(config: &QuantizationConfig) -> Result<Vec<ShardStats>> 
         .collect();
 
     let mut metadata: BTreeMap<String, PackMetaValue> = BTreeMap::new();
-    metadata.insert("oz.name".into(), PackMetaValue::Str("grok-ozempic".into()));
+    metadata.insert(
+        "oz.name".into(),
+        PackMetaValue::Str(env!("CARGO_PKG_NAME").into()),
+    );
     // Provenance twin of the binary OZ1_VERSION. Both move to 3 together: the
     // binary field gates the layout, this one records it for anything reading
     // metadata only (GH #65).
@@ -379,13 +418,16 @@ pub fn run_quantization(config: &QuantizationConfig) -> Result<Vec<ShardStats>> 
     }
     append_grok1_arch_metadata(&mut metadata);
 
-    let out_file = File::create(&config.output_path).map_err(GrokOzempicError::Io)?;
+    let out_file =
+        paths::open_output(output, config.manifest_path.as_deref(), &weights, extension)?;
     let mut out_writer = BufWriter::new(out_file);
 
     let mut stream = PackStreamWriter::begin(&mut out_writer, &metadata, &headers)?;
 
     let mut all_stats: Vec<ShardStats> = Vec::new();
     let mut current_path: Option<PathBuf> = None;
+    let mut mapping;
+    let mut current_shard = None;
     let mut shard_stats = ShardStats::default();
     let mut sparsity_sum = 0.0f32;
     let mut sparsity_n = 0usize;
@@ -405,9 +447,16 @@ pub fn run_quantization(config: &QuantizationConfig) -> Result<Vec<ShardStats>> 
                 ..Default::default()
             };
             current_path = Some(entry.source_path.clone());
+            if config.input_format == QuantizationInputFormat::Safetensors {
+                mapping = super::map_input(&entry.source_path)?;
+                current_shard = Some(SafeTensors::deserialize(&mapping)?);
+            }
         }
 
-        let payload = quantize_manifest_entry(entry, config)?;
+        let payload = match &current_shard {
+            Some(shard) => quantize_safetensors_entry(entry, shard)?,
+            None => quantize_npy_entry(entry)?,
+        };
         if entry.emits_fp16_bytes() {
             shard_stats.tensors_fp16 += 1;
         } else {
@@ -427,7 +476,7 @@ pub fn run_quantization(config: &QuantizationConfig) -> Result<Vec<ShardStats>> 
     }
 
     stream.finalize()?;
-    out_writer.flush().map_err(GrokOzempicError::Io)?;
+    out_writer.flush().map_err(AiOzempicError::Io)?;
 
     Ok(all_stats)
 }
@@ -447,56 +496,26 @@ struct QuantizedPayload {
     stats: TensorRowStats,
 }
 
-fn quantize_manifest_entry(
-    entry: &ManifestEntry,
-    config: &QuantizationConfig,
-) -> Result<QuantizedPayload> {
-    match config.input_format {
-        QuantizationInputFormat::Safetensors => quantize_safetensors_entry(entry, config),
-        QuantizationInputFormat::NpyDir => quantize_npy_entry(entry, config),
-    }
-}
-
 fn quantize_safetensors_entry(
     entry: &ManifestEntry,
-    _config: &QuantizationConfig,
+    shard: &SafeTensors<'_>,
 ) -> Result<QuantizedPayload> {
-    let file = File::open(&entry.source_path).map_err(GrokOzempicError::Io)?;
-    let mmap = unsafe {
-        MmapOptions::new()
-            .map(&file)
-            .map_err(GrokOzempicError::Io)?
-    };
-    let tensors = SafeTensors::deserialize(&mmap).map_err(GrokOzempicError::Safetensors)?;
-    let view = tensors.tensor(&entry.tensor_name)?;
-
+    let view = shard.tensor(&entry.tensor_name)?;
     let dtype = parse_safetensors_dtype(view.dtype());
-    if dtype == SourceDtype::Other {
-        // i8/Other tensors from xai-dissect inventory are covered by structural manifest for alignment
-        // (see grok1_inventory.rs:NOTE and structural-manifest.json _i8_streaming_note); they arrive
-        // via artifact wrapping (OperationKind::WrapExistingQuantized), not this float-only stream path.
-        // Kilo agent xAI/Grok Build 0.1 addressing Codex P1 on PR #26.
-        return Err(GrokOzempicError::InvalidConfig(format!(
-            "tensor {} has unsupported dtype",
-            entry.tensor_name
-        )));
-    }
-
+    entry.check_source(dtype, view.shape())?;
     quantize_raw(dtype, view.data(), entry)
 }
 
-fn quantize_npy_entry(
-    entry: &ManifestEntry,
-    _config: &QuantizationConfig,
-) -> Result<QuantizedPayload> {
+fn quantize_npy_entry(entry: &ManifestEntry) -> Result<QuantizedPayload> {
     let npy = MmapNpy::map_path(&entry.source_path)?;
     let dtype = npy_dtype_to_source(npy.dtype());
     if dtype == SourceDtype::Other {
-        return Err(GrokOzempicError::InvalidConfig(format!(
+        return Err(AiOzempicError::InvalidConfig(format!(
             "npy {} has unsupported descr",
             entry.source_path.display()
         )));
     }
+    entry.check_source(dtype, npy.shape())?;
     quantize_raw(dtype, npy.data(), entry)
 }
 
@@ -527,10 +546,10 @@ fn quantize_raw(dtype: SourceDtype, raw: &[u8], entry: &ManifestEntry) -> Result
     }
 
     let qt = match dtype {
-        SourceDtype::F32 => quantize_f32(bytemuck_cast_f32(raw), entry.gif_threshold),
+        SourceDtype::F32 => quantize_f32(&float_values(raw), entry.gif_threshold),
         SourceDtype::F16 => {
-            let f16_slice: &[f16] = bytemuck_cast_f16(raw);
-            quantize_f16(f16_slice, entry.gif_threshold)
+            let f16_slice = float_values::<f16>(raw);
+            quantize_f16(&f16_slice, entry.gif_threshold)
         }
         SourceDtype::BF16 => {
             let f32_vals = bf16_bytes_to_f32(raw);
@@ -554,12 +573,12 @@ fn quantize_raw(dtype: SourceDtype, raw: &[u8], entry: &ManifestEntry) -> Result
 fn encode_fp16_bytes(dtype: SourceDtype, raw: &[u8]) -> Result<Vec<u8>> {
     let b = match dtype {
         SourceDtype::F16 => {
-            let f16_slice: &[f16] = bytemuck_cast_f16(raw);
-            passthrough_f16(f16_slice)
+            let f16_slice = float_values::<f16>(raw);
+            passthrough_f16(&f16_slice)
         }
         SourceDtype::F32 => {
-            let f32_slice = bytemuck_cast_f32(raw);
-            convert_f32_to_f16_bytes(f32_slice)
+            let f32_slice = float_values::<f32>(raw);
+            convert_f32_to_f16_bytes(&f32_slice)
         }
         SourceDtype::BF16 => {
             let f32_vals = bf16_bytes_to_f32(raw);
@@ -593,7 +612,7 @@ fn classify_and_decide(
     if matches!(class, TensorClass::Default)
         && dissect_manifest.is_some_and(|m| m.unmatched_tensors_fail_closed())
     {
-        return Err(GrokOzempicError::ManifestV2UnmatchedTensor { name: name.into() });
+        return Err(AiOzempicError::ManifestV2UnmatchedTensor { name: name.into() });
     }
     let (precision, gif_threshold) = precision_decide(name, &class, dissect_manifest, config)?;
     Ok((class, precision, gif_threshold))
@@ -606,35 +625,14 @@ fn build_manifest_safetensors(
 ) -> Result<Vec<ManifestEntry>> {
     let mut v = Vec::new();
     for shard in shards {
-        let file = File::open(shard).map_err(GrokOzempicError::Io)?;
-        let mmap = unsafe {
-            MmapOptions::new()
-                .map(&file)
-                .map_err(GrokOzempicError::Io)?
-        };
-        let tensors = SafeTensors::deserialize(&mmap).map_err(GrokOzempicError::Safetensors)?;
-        // Sort by tensor name before building entries (GH #115).
-        //
-        // `SafeTensors::tensors()` walks `Metadata::index_map`, a
-        // `std::collections::HashMap<String, usize>` whose `RandomState` is
-        // seeded per instance — so iteration order differs between processes
-        // and even between two `deserialize` calls in one process. That order
-        // becomes the manifest order, which becomes the GOZ1 tensor table and
-        // the data-section layout, so two runs over the same shard produced
-        // byte-different packs.
-        //
-        // The npy path has always been deterministic (`paths.sort()` in
-        // `collect_npy_files`); sorting here makes the two documented input
-        // formats agree, and makes pack *bytes* reproducible so a hash or a
-        // diff of a pack means something. Note `file_size` specifically was
-        // already order-invariant — permuting tensors rearranges the container
-        // without changing its length — so it is the byte-level evidence this
-        // fixes, not the size figure.
+        let mapping = super::map_input(shard)?;
+        let tensors = SafeTensors::deserialize(&mapping)?;
+        // The tensor table uses a randomized hash map. Keep GOZ1 order stable.
         let mut named = tensors.tensors();
-        named.sort_by(|(a, _), (b, _)| a.cmp(b));
+        named.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         for (name, view) in named {
             let dtype = parse_safetensors_dtype(view.dtype());
-            let shape: Vec<u64> = view.shape().iter().map(|&d| d as u64).collect();
+            let shape = view.shape().iter().map(|&d| d as u64).collect();
             push_classified_entry(&mut v, shard, name, dtype, shape, dissect_manifest, config)?;
         }
     }
@@ -651,7 +649,7 @@ fn build_manifest_npy(
         let npy = MmapNpy::map_path(path)?;
         let dtype = npy_dtype_to_source(npy.dtype());
         let stem = path.file_stem().and_then(|s| s.to_str()).ok_or_else(|| {
-            GrokOzempicError::InvalidConfig(format!("bad npy filename: {}", path.display()))
+            AiOzempicError::InvalidConfig(format!("bad npy filename: {}", path.display()))
         })?;
         let tensor_name = npy_stem_to_tensor_name(stem);
         let shape: Vec<u64> = npy.shape().iter().map(|&d| d as u64).collect();
@@ -705,6 +703,7 @@ fn push_classified_entry(
     let (_class, precision, gif_threshold) =
         classify_and_decide(&tensor_name, dissect_manifest, config)?;
     out.push(ManifestEntry {
+        dtype,
         source_path: source_path.to_path_buf(),
         tensor_name,
         shape,
@@ -714,36 +713,36 @@ fn push_classified_entry(
     Ok(())
 }
 
-fn collect_safetensor_shards(dir: &str) -> Result<Vec<PathBuf>> {
-    let mut paths: Vec<PathBuf> = fs::read_dir(dir)
-        .map_err(GrokOzempicError::Io)?
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|ext| ext == "safetensors"))
-        .collect();
+fn collect_weights(dir: &Path) -> Result<Vec<PathBuf>> {
+    collect_weight_paths(fs::read_dir(dir)?.map(|entry| entry.map(|file| file.path())))
+}
+
+fn collect_weight_paths(
+    entries: impl Iterator<Item = std::io::Result<PathBuf>>,
+) -> Result<Vec<PathBuf>> {
+    let mut paths = Vec::new();
+    for entry in entries {
+        let path = entry?;
+        // Protect backups with mixed-case extensions too. Shard selection
+        // remains case-sensitive so these never change the packed model.
+        if path.extension().is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("safetensors") || ext.eq_ignore_ascii_case("npy")
+        }) {
+            paths.push(path);
+        }
+    }
     paths.sort();
     Ok(paths)
 }
 
-fn collect_npy_files(dir: &str) -> Result<Vec<PathBuf>> {
-    let mut paths: Vec<PathBuf> = fs::read_dir(dir)
-        .map_err(GrokOzempicError::Io)?
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|ext| ext == "npy"))
-        .collect();
-    paths.sort();
-    Ok(paths)
-}
-
-fn bytemuck_cast_f32(raw: &[u8]) -> &[f32] {
-    assert_eq!(raw.len() % 4, 0, "f32 data length must be a multiple of 4");
-    unsafe { std::slice::from_raw_parts(raw.as_ptr().cast::<f32>(), raw.len() / 4) }
-}
-
-fn bytemuck_cast_f16(raw: &[u8]) -> &[f16] {
-    assert_eq!(raw.len() % 2, 0, "f16 data length must be a multiple of 2");
-    unsafe { std::slice::from_raw_parts(raw.as_ptr().cast::<f16>(), raw.len() / 2) }
+/// Borrow aligned, native-endian weights. Unaligned Safetensors payloads
+/// need an owned buffer because a typed slice must satisfy its alignment.
+fn float_values<T: bytemuck::Pod>(raw: &[u8]) -> std::borrow::Cow<'_, [T]> {
+    assert_eq!(raw.len() % std::mem::size_of::<T>(), 0, "incomplete float");
+    match bytemuck::try_cast_slice(raw) {
+        Ok(values) => std::borrow::Cow::Borrowed(values),
+        Err(_) => std::borrow::Cow::Owned(bytemuck::pod_collect_to_vec(raw)),
+    }
 }
 
 fn bf16_bytes_to_f32(raw: &[u8]) -> Vec<f32> {
@@ -849,21 +848,10 @@ mod tests {
         f.write_all(&bytes).unwrap();
     }
 
-    /// Per-test unique scratch dir.
-    /// Minimal `*.safetensors` shard writer — the safetensors twin of
-    /// [`write_npy_f32`] / [`write_npy_i8`].
-    ///
-    /// Built with `safetensors::serialize` rather than hand-rolled bytes on
-    /// purpose. `bytemuck_cast_f32` / `bytemuck_cast_f16` reinterpret
-    /// `view.data()` as `&[f32]` / `&[f16]` with no alignment check, and the
-    /// safetensors format does not guarantee the data section is 4- or 2-byte
-    /// aligned. Letting the library lay the file out keeps these fixtures on
-    /// the aligned happy path; a hand-built shard could be UB rather than a
-    /// test failure. Do not replace this with a byte literal.
-    ///
+    /// Write a shard with the upstream serializer for the streaming tests.
     /// Unlike `.npy` (one tensor per file), a shard holds many tensors and the
     /// names live inside the file — the filename only has to end in
-    /// `.safetensors` so `collect_safetensor_shards` picks it up.
+    /// `.safetensors` so `collect_weights` picks it up.
     fn write_safetensors_raw(
         path: &std::path::Path,
         tensors: &[(&str, safetensors::Dtype, &[usize], &[u8])],
@@ -924,15 +912,12 @@ mod tests {
         write_safetensors_raw(path, &rows);
     }
 
-    fn scratch_dir(tag: &str) -> std::path::PathBuf {
-        let pid = std::process::id();
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let p = std::env::temp_dir().join(format!("grok-ozempic-stream-{tag}-{pid}-{nanos}"));
-        std::fs::create_dir_all(&p).unwrap();
-        p
+    fn scratch_dir(tag: &str) -> PathBuf {
+        tempfile::Builder::new()
+            .prefix(tag)
+            .tempdir()
+            .expect("temporary stream test directory")
+            .keep()
     }
 
     /// Write the phase-2 parity fixture. Names chosen so the legacy
@@ -1051,16 +1036,352 @@ mod tests {
     }
 
     #[test]
-    fn bytemuck_cast_f32_basic() {
+    fn safetensors_preflight_allows_unrecognized_output_extensions() {
+        let _env = test_manifest_env::Guard::unset();
+        let dir = tempfile::tempdir().unwrap();
+        let shard = dir.path().join("input.safetensors");
+        write_safetensors_f32(&shard, &[("weights", &[2], &[1., -1.])]);
+        let output = dir.path().join("overwrite.bin");
+        fs::write(&output, b"old output").unwrap();
+        run_quantization(&safetensors_config(dir.path(), &output)).unwrap();
+        crate::verify_pack_file(&output).unwrap();
+        let saved = fs::read(&shard).unwrap();
+        let err = run_quantization(&safetensors_config(dir.path(), &shard)).unwrap_err();
+        assert!(err.to_string().contains("collides with input weight"));
+        assert_eq!(fs::read(shard).unwrap(), saved);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dangling_manifest_links_reserve_their_target_before_first_write() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let target = root.join("next.json");
+        let fallback = root.join("fallback.json");
+        symlink("next.json", &fallback).unwrap();
+        write_npy_f32(&root.join("block_000.slot_11.router.npy"), &[2], &[1., -1.]);
+        let _env = test_manifest_env::Guard::set(&fallback);
+        let mut config = base_config(root, &target);
+        config.manifest_path = Some(in_tree_structural_manifest());
+        for _ in 0..2 {
+            let err = if root.to_str().is_some() {
+                run_quantization(&config).unwrap_err()
+            } else {
+                // QuantizationConfig uses UTF-8 for input/output. Exercise the
+                // same native preflight that the CLI uses for other paths.
+                reject_manifest_collisions(&target, config.manifest_path.as_deref()).unwrap_err()
+            };
+            assert!(
+                err.to_string().contains("configured fallback manifest"),
+                "{err}"
+            );
+            assert!(!target.exists());
+        }
+    }
+
+    #[test]
+    fn direct_quantization_preserves_manifest_and_input_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let policy = dir.path().join("policy.json");
+        let weights = dir.path().join("weight.npy");
+        write_npy_f32(&weights, &[2], &[1.0, -1.0]);
+        let bytes = std::fs::read(in_tree_structural_manifest()).unwrap();
+        std::fs::write(&policy, &bytes).unwrap();
+
+        let _env = test_manifest_env::Guard::set(&policy);
+        for path in [&policy, &weights] {
+            let before = std::fs::read(path).unwrap();
+            let config = base_config(dir.path(), path);
+            let error = run_quantization(&config).unwrap_err().to_string();
+            assert!(error.contains("collides"), "{error}");
+            assert_eq!(std::fs::read(path).unwrap(), before);
+        }
+        let alias = dir.path().join("output.goz1");
+        match std::fs::hard_link(&policy, &alias) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::Unsupported => return,
+            #[cfg(windows)]
+            Err(e) if matches!(e.raw_os_error(), Some(1 | 50)) => return,
+            Err(e) => panic!("hard-link fixture: {e}"),
+        }
+        let config = base_config(dir.path(), &alias);
+        let error = run_quantization(&config).unwrap_err().to_string();
+        assert!(error.contains("classification manifest"), "{error}");
+        assert_eq!(std::fs::read(policy).unwrap(), bytes);
+    }
+
+    #[test]
+    fn npy_data_pass_rejects_changed_shape_or_dtype() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("input.npy");
+        write_npy_f32(&path, &[2, 2], &[1.0; 4]);
+        let config = base_config(dir.path(), &dir.path().join("out.goz1"));
+        let entries = build_manifest_npy(std::slice::from_ref(&path), None, &config).unwrap();
+        let assert_changed = || {
+            let Err(AiOzempicError::InvalidConfig(message)) = quantize_npy_entry(&entries[0])
+            else {
+                panic!("expected a dtype or shape mismatch");
+            };
+            assert!(message.contains("changed dtype or shape"), "{message}");
+        };
+        write_npy_f32(&path, &[4], &[1.0; 4]);
+        assert_changed();
+
+        // Keep the original dimensions but use another supported float encoding.
+        let header = b"{'descr': '<f2', 'fortran_order': False, 'shape': (2, 2), }";
+        let mut bytes = b"\x93NUMPY\x01\x00".to_vec();
+        bytes.extend_from_slice(&118u16.to_le_bytes());
+        bytes.extend_from_slice(header);
+        bytes.resize(127, b' ');
+        bytes.push(b'\n');
+        bytes.extend_from_slice(&[0; 8]);
+        fs::write(&path, bytes).unwrap();
+        assert_changed();
+    }
+
+    #[test]
+    fn safetensors_data_pass_rejects_missing_and_changed_tensors() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("input.safetensors");
+        let config = safetensors_config(dir.path(), &dir.path().join("out.goz1"));
+        assert!(matches!(
+            crate::core::map_input(&path),
+            Err(AiOzempicError::Io(_))
+        ));
+        fs::write(&path, b"bad header").unwrap();
+        assert!(matches!(
+            build_manifest_safetensors(std::slice::from_ref(&path), None, &config),
+            Err(AiOzempicError::Safetensors(_))
+        ));
+        write_safetensors_f32(&path, &[("tensor", &[4], &[1.0; 4])]);
+        let entries =
+            build_manifest_safetensors(std::slice::from_ref(&path), None, &config).unwrap();
+        for (name, shape) in [("renamed", &[4][..]), ("tensor", &[2, 2][..])] {
+            write_safetensors_f32(&path, &[(name, shape, &[1.0; 4])]);
+            let mapping = crate::core::map_input(&path).unwrap();
+            let shard = SafeTensors::deserialize(&mapping).unwrap();
+            let result = quantize_safetensors_entry(&entries[0], &shard);
+            if name == "renamed" {
+                assert!(matches!(result, Err(AiOzempicError::Safetensors(_))));
+            } else {
+                assert!(matches!(result, Err(AiOzempicError::InvalidConfig(_))));
+            }
+        }
+    }
+
+    #[test]
+    fn half_precision_sources_round_trip_through_both_policies() {
+        let half = [0x00, 0x3c, 0x00, 0xbc];
+        let brain = [0x80, 0x3f, 0x80, 0xbf];
+        let mut entry = ManifestEntry {
+            dtype: SourceDtype::F16,
+            tensor_name: "tensor".into(),
+            source_path: PathBuf::new(),
+            shape: vec![2],
+            gif_threshold: 0.05,
+            precision: TensorPrecision::TernarySnn,
+        };
+        for (name, data) in [
+            (safetensors::Dtype::F16, half),
+            (safetensors::Dtype::BF16, brain),
+        ] {
+            let dtype = parse_safetensors_dtype(name);
+            entry.dtype = dtype;
+            entry.precision = TensorPrecision::TernarySnn;
+            assert_eq!(quantize_raw(dtype, &data, &entry).unwrap().bytes, vec![9]);
+            entry.precision = TensorPrecision::Preserve;
+            assert_eq!(quantize_raw(dtype, &data, &entry).unwrap().bytes, half);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn safetensors_native_filename_is_distinct_from_lossy_spelling() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().unwrap();
+        let raw = dir
+            .path()
+            .join(std::ffi::OsStr::from_bytes(b"shard-\xff.safetensors"));
+        let other = dir.path().join("shard-\u{fffd}.safetensors");
+        write_safetensors_f32(&other, &[("other", &[1], &[1.0])]);
+        write_safetensors_f32(&raw, &[("other", &[1], &[-1.0])]);
+        let out = dir.path().join("weights.goz1");
+        let config = safetensors_config(dir.path(), &out);
+        let mut packed = Vec::new();
+        for path in [&raw, &other] {
+            let entries =
+                build_manifest_safetensors(std::slice::from_ref(path), None, &config).unwrap();
+            let mapping = crate::core::map_input(&entries[0].source_path).unwrap();
+            let shard = SafeTensors::deserialize(&mapping).unwrap();
+            packed.push(
+                quantize_safetensors_entry(&entries[0], &shard)
+                    .unwrap()
+                    .bytes,
+            );
+        }
+        assert_ne!(packed[0], packed[1]);
+    }
+
+    #[test]
+    fn aligned_and_unaligned_float_views_match() {
         let floats = [1.0f32, -2.0f32, 3.5f32];
-        let bytes: Vec<u8> = floats.iter().flat_map(|f| f.to_le_bytes()).collect();
-        let back = bytemuck_cast_f32(&bytes);
-        assert_eq!(back, floats);
+        let raw = bytemuck::cast_slice::<f32, u8>(&floats);
+        let aligned = float_values::<f32>(raw);
+        assert!(matches!(aligned, std::borrow::Cow::Borrowed(_)));
+        assert_eq!(aligned.as_ref(), floats);
+        let mut storage = [0u32; 4];
+        let bytes = &mut bytemuck::cast_slice_mut::<u32, u8>(&mut storage)[1..13];
+        bytes.copy_from_slice(raw);
+        let unaligned = float_values::<f32>(bytes);
+        assert!(matches!(unaligned, std::borrow::Cow::Owned(_)));
+        assert_eq!(unaligned.as_ref(), floats);
+    }
+
+    #[test]
+    fn incomplete_directory_scan_propagates_io_failure() {
+        let entries = [
+            Ok(PathBuf::from("first.safetensors")),
+            Err(std::io::Error::other("directory scan interrupted")),
+        ];
+        let result = collect_weight_paths(entries.into_iter());
+        assert!(matches!(result, Err(AiOzempicError::Io(_))));
+    }
+
+    #[test]
+    fn mixed_format_inputs_are_protected_in_both_directions() {
+        let _env = test_manifest_env::Guard::unset();
+        let dir = tempfile::tempdir().unwrap();
+        let npy = dir.path().join("matrix.npy");
+        let shard = dir.path().join("matrix.safetensors");
+        write_npy_f32(&npy, &[2], &[1., -1.]);
+        write_safetensors_f32(&shard, &[("weights", &[2], &[1., -1.])]);
+        let original_npy = fs::read(&npy).unwrap();
+        let original_shard = fs::read(&shard).unwrap();
+        for config in [
+            base_config(dir.path(), &shard),
+            safetensors_config(dir.path(), &npy),
+        ] {
+            let err = run_quantization(&config).unwrap_err();
+            assert!(err.to_string().contains("collides with input weight"));
+            assert_eq!(fs::read(&npy).unwrap(), original_npy);
+            assert_eq!(fs::read(&shard).unwrap(), original_shard);
+        }
+    }
+
+    fn utf8_pack_fixture() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("temporary directory for pack fixture");
+        // QuantizationConfig takes UTF-8 paths.
+        #[cfg(unix)]
+        if dir.path().to_str().is_none() {
+            return tempfile::tempdir_in("/tmp")
+                .expect("UTF-8 temporary directory for pack fixture");
+        }
+        dir
+    }
+
+    #[test]
+    fn mixed_case_backups_are_protected_but_never_packed() {
+        let _env = test_manifest_env::Guard::unset();
+        let dir = utf8_pack_fixture();
+        let root = dir.path();
+        write_npy_f32(&root.join("matrix.npy"), &[2], &[1., -1.]);
+        write_safetensors_f32(
+            &root.join("matrix.safetensors"),
+            &[("weights", &[2], &[1., -1.])],
+        );
+        for name in ["backup.NPY", "backup.SafeTensors"] {
+            let backup = root.join(name);
+            fs::write(&backup, b"preserve me").unwrap();
+            let err = run_quantization(&base_config(root, &backup)).unwrap_err();
+            assert!(err.to_string().contains("collides with input weight"));
+            assert_eq!(fs::read(backup).unwrap(), b"preserve me");
+        }
+        for config in [
+            base_config(root, &root.join("matrix.goz1")),
+            safetensors_config(root, &root.join("weights.goz1")),
+        ] {
+            assert_eq!(run_quantization(&config).unwrap().len(), 1);
+        }
+    }
+
+    #[test]
+    fn unused_directory_and_loop_do_not_block_valid_shards() {
+        let _env = test_manifest_env::Guard::unset();
+        let dir = utf8_pack_fixture();
+        let root = dir.path();
+        write_npy_f32(&root.join("matrix.npy"), &[2], &[1., -1.]);
+        fs::create_dir(root.join("backup.NPY")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("loop.NPY", root.join("loop.NPY")).unwrap();
+        let output = root.join("matrix.goz1");
+        let config = base_config(root, &output);
+        assert_eq!(run_quantization(&config).unwrap().len(), 1);
+        crate::verify_pack_file(&output).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("selected.npy", root.join("selected.npy")).unwrap();
+            assert!(run_quantization(&config).is_err());
+            crate::verify_pack_file(&output).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn inactive_manifest_loop_does_not_block_explicit_manifest() {
+        let dir = utf8_pack_fixture();
+        let root = dir.path();
+        let fallback = root.join("fallback.json");
+        std::os::unix::fs::symlink("fallback.json", &fallback).unwrap();
+        let _env = test_manifest_env::Guard::set(&fallback);
+        write_npy_f32(&root.join("block_000.slot_11.router.npy"), &[2], &[1., -1.]);
+        let output = root.join("weights.goz1");
+        let mut config = base_config(root, &output);
+        config.manifest_path = Some(in_tree_structural_manifest());
+        assert_eq!(run_quantization(&config).unwrap().len(), 1);
+        crate::verify_pack_file(&output).unwrap();
+
+        config.manifest_path = None;
+        assert!(run_quantization(&config).is_err());
+        crate::verify_pack_file(&output).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn oversized_inactive_paths_do_not_block_pack() {
+        let dir = utf8_pack_fixture();
+        let root = dir.path();
+        let oversized = "x".repeat(256);
+        let backup = root.join("backup.NPY");
+        let fallback = root.join("fallback.json");
+        std::os::unix::fs::symlink(&oversized, &backup).unwrap();
+        std::os::unix::fs::symlink(&oversized, &fallback).unwrap();
+        write_npy_f32(&root.join("block_000.slot_11.router.npy"), &[2], &[1., -1.]);
+        let output = root.join("weights.goz1");
+        let mut config = base_config(root, &output);
+        for manifest in [fallback, root.join(&oversized)] {
+            let _env = test_manifest_env::Guard::set(&manifest);
+            config.manifest_path = Some(in_tree_structural_manifest());
+            assert_eq!(run_quantization(&config).unwrap().len(), 1);
+            crate::verify_pack_file(&output).unwrap();
+            let saved = fs::read(&output).unwrap();
+
+            config.manifest_path = None;
+            assert!(run_quantization(&config).is_err());
+            assert_eq!(fs::read(&output).unwrap(), saved);
+        }
+
+        let _env = test_manifest_env::Guard::unset();
+        config.manifest_path = Some(in_tree_structural_manifest());
+        let saved = fs::read(&output).unwrap();
+        fs::rename(&backup, root.join("selected.npy")).unwrap();
+        assert!(run_quantization(&config).is_err());
+        assert_eq!(fs::read(&output).unwrap(), saved);
     }
 
     #[test]
     fn collect_shards_nonexistent_dir() {
-        let result = collect_safetensor_shards("/tmp/nonexistent_grok_ozempic_dir_xyz");
+        let result = collect_weights(Path::new("/tmp/nonexistent_ai_ozempic_dir_xyz"));
         assert!(result.is_err());
     }
 
@@ -1191,7 +1512,7 @@ mod tests {
 
         // A: explicit + env — explicit must win.
         {
-            let _env = super::test_manifest_env::Guard::set(env_path.to_string_lossy());
+            let _env = super::test_manifest_env::Guard::set(&env_path);
             let mut config = base_config(&dir, &out_a);
             config.manifest_path = Some(explicit_path.clone());
             run_quantization(&config).expect("explicit+env run");
@@ -1210,11 +1531,11 @@ mod tests {
         let b = goz1_bytes(&out_b);
         assert_eq!(
             a, b,
-            "explicit manifest_path must win over GROK_OZEMPIC_MANIFEST"
+            "explicit manifest_path must win over AI_OZEMPIC_MANIFEST"
         );
     }
 
-    /// `GROK_OZEMPIC_MANIFEST` is honored when no explicit path is set
+    /// `AI_OZEMPIC_MANIFEST` is honored when no explicit path is set
     /// (and changes classification versus the no-manifest legacy path).
     #[test]
     fn env_var_manifest_is_resolved_when_no_explicit_path() {
@@ -1251,7 +1572,7 @@ mod tests {
 
         // Env-var run.
         {
-            let _env = super::test_manifest_env::Guard::set(env_path.to_string_lossy());
+            let _env = super::test_manifest_env::Guard::set(&env_path);
             let config = base_config(&dir, &out_env);
             run_quantization(&config).expect("env var run");
         }
@@ -1443,7 +1764,7 @@ mod tests {
         let err = run_quantization(&config)
             .expect_err("V1-named input under a V2 manifest must fail closed");
         match err {
-            GrokOzempicError::ManifestV2UnmatchedTensor { ref name } => {
+            AiOzempicError::ManifestV2UnmatchedTensor { ref name } => {
                 assert_eq!(name, "blk.0.moe_gate.weight");
             }
             other => panic!("expected ManifestV2UnmatchedTensor, got {other:?}"),
@@ -1484,7 +1805,7 @@ mod tests {
         let err = run_quantization(&config)
             .expect_err("legacy name under an HF MoE manifest must fail closed");
         match err {
-            GrokOzempicError::ManifestV2UnmatchedTensor { ref name } => {
+            AiOzempicError::ManifestV2UnmatchedTensor { ref name } => {
                 assert_eq!(name, "blk.0.moe_gate.weight");
             }
             other => panic!("expected ManifestV2UnmatchedTensor, got {other:?}"),
@@ -1509,7 +1830,7 @@ mod tests {
         let err = run_quantization(&config)
             .expect_err("unmatched Other-dtype name under V2 must fail closed");
         match err {
-            GrokOzempicError::ManifestV2UnmatchedTensor { ref name } => {
+            AiOzempicError::ManifestV2UnmatchedTensor { ref name } => {
                 assert_eq!(name, "blk.0.moe_gate.weight");
             }
             other => panic!("expected ManifestV2UnmatchedTensor, got {other:?}"),
@@ -1525,25 +1846,7 @@ mod tests {
     // intentional `continue` is duplicated per format, and only the npy copy
     // was exercised.
     //
-    // ORDERING. `SafeTensors::tensors()` iterates a randomly-seeded
-    // `std::collections::HashMap`, so the order it hands back still varies run
-    // to run. `build_manifest_safetensors` now sorts by tensor name before
-    // building entries (GH #115), so the resulting manifest — and therefore the
-    // GOZ1 tensor table and data layout — is deterministic, and
-    // `safetensors_packs_are_byte_reproducible` below asserts exactly that.
-    //
-    // These tests were originally written order-agnostically, before that sort
-    // existed. Two habits from then are still worth keeping:
-    //
-    // - Assert on aggregate counts or named lookups rather than on position.
-    //   Nothing here depends on *which* index a tensor lands at, only that the
-    //   whole pack is stable, so the tests stay honest if the ordering rule
-    //   ever changes from name to offset.
-    // - The fail-closed fixtures carry exactly ONE unmatched tensor. Under V2 a
-    //   shard with several unmatched names would still report an arbitrary one,
-    //   because the error is raised on the first match failure during the sorted
-    //   walk and the fixture's intent is to pin *which* name is named.
-
+    // Lexical name ordering is part of the byte-reproducibility contract (GH #115).
     fn safetensors_config(dir: &std::path::Path, out: &std::path::Path) -> QuantizationConfig {
         let mut config = base_config(dir, out);
         config.input_format = QuantizationInputFormat::Safetensors;
@@ -1601,14 +1904,6 @@ mod tests {
 
     /// Two runs over the same shard must produce byte-identical packs (GH #115).
     ///
-    /// `SafeTensors::tensors()` iterates a randomly-seeded `HashMap`, so before
-    /// the sort in `build_manifest_safetensors` this failed — tensor order, and
-    /// therefore the GOZ1 tensor table and data layout, varied per run. The npy
-    /// path has always been deterministic via `paths.sort()`.
-    ///
-    /// Enough tensors that a random permutation is overwhelmingly unlikely to
-    /// coincide: 8! = 40320 orderings, so a regression is caught ~99.998% of
-    /// the time per run rather than being a coin flip.
     #[test]
     fn safetensors_packs_are_byte_reproducible() {
         let dir = scratch_dir("st-repro-input");
@@ -1636,8 +1931,6 @@ mod tests {
         cfg_a.manifest_path = Some(in_tree_structural_manifest());
         run_quantization(&cfg_a).expect("first pack");
 
-        // Fresh config and a fresh deserialize -- a new HashMap instance, so a
-        // new random seed. This is what makes the test meaningful.
         let mut cfg_b = safetensors_config(&dir, &out_b);
         cfg_b.manifest_path = Some(in_tree_structural_manifest());
         run_quantization(&cfg_b).expect("second pack");
@@ -1666,7 +1959,7 @@ mod tests {
         let err = run_quantization(&config)
             .expect_err("V1-named safetensors input under a V2 manifest must fail closed");
         match err {
-            GrokOzempicError::ManifestV2UnmatchedTensor { ref name } => {
+            AiOzempicError::ManifestV2UnmatchedTensor { ref name } => {
                 assert_eq!(name, "blk.0.moe_gate.weight");
             }
             other => panic!("expected ManifestV2UnmatchedTensor, got {other:?}"),
@@ -1694,7 +1987,7 @@ mod tests {
         let err = run_quantization(&config)
             .expect_err("unmatched Other-dtype safetensors name under V2 must fail closed");
         match err {
-            GrokOzempicError::ManifestV2UnmatchedTensor { ref name } => {
+            AiOzempicError::ManifestV2UnmatchedTensor { ref name } => {
                 assert_eq!(name, "blk.0.moe_gate.weight");
             }
             other => panic!("expected ManifestV2UnmatchedTensor, got {other:?}"),
@@ -1724,12 +2017,12 @@ mod tests {
         let err = run_quantization(&config)
             .expect_err("a shard of only unsupported dtypes leaves nothing to pack");
         assert!(
-            matches!(err, GrokOzempicError::InvalidConfig(_)),
+            matches!(err, AiOzempicError::InvalidConfig(_)),
             "expected InvalidConfig for an all-skipped shard, got {err:?}"
         );
     }
 
-    /// `collect_safetensor_shards` filters on the extension only, so a
+    /// `collect_weights` filters on the extension only, so a
     /// directory containing no `*.safetensors` short-circuits before the
     /// builder runs. Mirrors the npy branch.
     #[test]
@@ -1741,7 +2034,7 @@ mod tests {
         let err = run_quantization(&safetensors_config(&dir, &out))
             .expect_err("a directory with no .safetensors must be rejected");
         match err {
-            GrokOzempicError::InvalidConfig(ref msg) => {
+            AiOzempicError::InvalidConfig(ref msg) => {
                 assert!(
                     msg.contains("no .safetensors files found"),
                     "unexpected message: {msg}"
@@ -1751,7 +2044,7 @@ mod tests {
         }
     }
 
-    /// The `GROK_OZEMPIC_MANIFEST` env path accepts V2 structural
+    /// The `AI_OZEMPIC_MANIFEST` env path accepts V2 structural
     /// manifests too (same policy as the explicit `manifest_path`).
     #[test]
     fn v2_manifest_accepted_via_env_var() {
@@ -1760,14 +2053,13 @@ mod tests {
         let out = scratch_dir("v2-env-out").join("v2env.goz1");
 
         // Thread-local env override — no process set_var (Codacy/CodeRabbit).
-        let _env =
-            super::test_manifest_env::Guard::set(in_tree_structural_manifest().to_string_lossy());
+        let _env = super::test_manifest_env::Guard::set(in_tree_structural_manifest());
         let config = base_config(&dir, &out);
         let stats = run_quantization(&config).expect("V2 manifest via env var must be accepted");
         assert_structural_fixture_stats(&stats);
     }
 
-    /// The two shapes `GROK_OZEMPIC_DISSECT_RUN` is written as in this repo.
+    /// The two shapes `AI_OZEMPIC_DISSECT_RUN` is written as in this repo.
     ///
     /// `scripts/block_pilot_goz1.sh:41`, `.claude/rules/goz1-pipeline.md` and
     /// `reports/grok-1-block-pilot/results.md:481` all export the **run root**
@@ -1789,7 +2081,7 @@ mod tests {
         None
     }
 
-    /// Both documented shapes of `GROK_OZEMPIC_DISSECT_RUN` resolve, and a
+    /// Both documented shapes of `AI_OZEMPIC_DISSECT_RUN` resolve, and a
     /// path that is neither resolves to `None` (which the oracle turns into a
     /// loud panic rather than a silent skip). Runs everywhere -- no mounted
     /// xai-dissect run required, which is the point: the resolution contract
@@ -1850,7 +2142,7 @@ mod tests {
     /// classify to an explicit rule of the in-tree structural manifest
     /// (routers/norms preserve, everything else ternary, zero Default).
     ///
-    /// `GROK_OZEMPIC_DISSECT_RUN` may be either the run root or the resolved
+    /// `AI_OZEMPIC_DISSECT_RUN` may be either the run root or the resolved
     /// run3 directory; both are accepted (GH #102).
     ///
     /// Skip policy, and the reason it is not uniform:
@@ -1864,12 +2156,18 @@ mod tests {
     #[test]
     fn run3_conversion_manifest_names_fully_classified() {
         const RUN3_SUBDIR: &str = "manifests/xai-grok-1-ckpt-0";
-        let conversion = match std::env::var("GROK_OZEMPIC_DISSECT_RUN") {
-            Ok(raw) if !raw.trim().is_empty() => {
-                let base = std::path::PathBuf::from(raw.trim());
+        let conversion = match ["AI_OZEMPIC_DISSECT_RUN", "GROK_OZEMPIC_DISSECT_RUN"]
+            .into_iter()
+            .find_map(|key| {
+                std::env::var_os(key)
+                    .filter(|s| !s.is_empty())
+                    .map(|value| (key, value))
+            }) {
+            Some((key, raw)) => {
+                let base = std::path::PathBuf::from(raw);
                 resolve_run3_conversion_manifest(&base).unwrap_or_else(|| {
                     panic!(
-                        "GROK_OZEMPIC_DISSECT_RUN={} does not resolve to a run3 \
+                        "{key}={} does not resolve to a run3 \
                          conversion-manifest.json.\n  probed: {}\n  probed: {}\n\
                          Set it to either the xai-dissect run root or the \
                          {RUN3_SUBDIR} directory. Unset it to skip this oracle.",
@@ -1881,11 +2179,11 @@ mod tests {
                     )
                 })
             }
-            // Unset, empty, or non-UTF-8: fall back to the conventional
+            // Unset or empty: fall back to the conventional
             // location under HOME and skip quietly if it is not mounted.
             _ => {
                 let Some(home) = std::env::var("HOME").ok() else {
-                    eprintln!("skip: no GROK_OZEMPIC_DISSECT_RUN and no HOME");
+                    eprintln!("skip: no AI_OZEMPIC_DISSECT_RUN and no HOME");
                     return;
                 };
                 let base = std::path::PathBuf::from(home)

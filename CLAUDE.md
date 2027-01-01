@@ -120,7 +120,7 @@ Slash shortcuts (Claude Code): `/smoke`, `/quantize-embed`, `/v2-bridge`, `/pr-r
 
 ## Architecture Overview
 
-**grok-ozempic** = SNN-style quantization engine + GOZ1 packing. Grok-1 is the
+**ai-ozempic** = SNN-style quantization engine + GOZ1 packing. Grok-1 is the
 reference [`ModelProfile`](src/core/models/grok1.rs); add a family via
 [`docs/adding-a-model.md`](docs/adding-a-model.md).
 
@@ -149,7 +149,7 @@ while naming #40 and #39 as open; both had shipped (`67034e8`, `73cf7d3`), so
 agents were pointed at finished work. Read the live board instead:
 
 ```bash
-gh issue list --repo rmems/grok-ozempic --state open --limit 30
+gh issue list --repo rmems/ai-ozempic --state open --limit 30
 ```
 
 Shipped and no longer open: **#40 / RM-191** (V2 structural name bridge in

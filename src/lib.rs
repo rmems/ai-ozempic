@@ -1,4 +1,4 @@
-//! grok-ozempic — SNN-logic quantization for MoE models
+//! ai-ozempic — SNN-logic quantization for MoE models
 //!
 //! Turns a massive Mixture-of-Experts into a sparse, membrane-driven, ternary
 //! spiking system. Grok-1 is the reference [`core::model::ModelProfile`]; the

@@ -23,7 +23,7 @@ mkdir -p "$GROK1_NPY" "$GROK1_ARTIFACTS"
 `GROK1_CKPT` must point to a local official `ckpt-0` directory. The measured
 checkpoint used for the first experiment contained 770 shards and occupied
 about 297 GiB, but `validate-ingest` does not establish those counts; exact
-local checkpoint inventory validation remains with [GitHub #35](https://github.com/rmems/grok-ozempic/issues/35).
+local checkpoint inventory validation remains with [GitHub #35](https://github.com/rmems/ai-ozempic/issues/35).
 
 `GROK1_MANIFEST` defaults to the checked-in, loader-compatible policy reference
 so the example is copyable. Override it with an authoritative
@@ -34,7 +34,7 @@ run's `quant-plan.json` is planning input, not itself the
 ## 2. Validate ingest metadata
 
 ```bash
-./target/release/grok-ozempic validate-ingest \
+./target/release/ai-ozempic validate-ingest \
   --manifest dissect/grok-1/baseline.json \
   --checkpoint "$GROK1_CKPT"
 ```
@@ -49,7 +49,7 @@ count all checkpoint shards or quantize weights.
 ## 3. Run the metadata-only smoke and conversion gates
 
 ```bash
-./target/release/grok-ozempic smoke-grok1 \
+./target/release/ai-ozempic smoke-grok1 \
   --manifest dissect/grok-1/baseline.json \
   --block 0 \
   --include-embedding true \
@@ -57,7 +57,7 @@ count all checkpoint shards or quantize weights.
   --output-root /tmp/grok1-smoke \
   --dry-run
 
-./target/release/grok-ozempic convert-grok1 \
+./target/release/ai-ozempic convert-grok1 \
   --manifest dissect/grok-1/baseline.json \
   --output-root /tmp/grok1-artifact \
   --format saaq-g1-v0 \
@@ -65,7 +65,7 @@ count all checkpoint shards or quantize weights.
   --protect-norms true \
   --dry-run
 
-./target/release/grok-ozempic validate-grok1-artifact \
+./target/release/ai-ozempic validate-grok1-artifact \
   --manifest dissect/grok-1/baseline.json \
   --artifact-index /tmp/grok1-artifact/artifact.index.json \
   --plan-fingerprints /tmp/grok1-artifact/plan_fingerprints.json \
@@ -116,7 +116,7 @@ that fallback does not prove source identity or verify a checkpoint checksum.
 ## 5. Pack and verify a real GOZ1 artifact
 
 ```bash
-./target/release/grok-ozempic quantize-goz1 \
+./target/release/ai-ozempic quantize-goz1 \
   --input-dir "$GROK1_NPY" \
   --output "$GROK1_ARTIFACTS/grok1-first-embed.goz1" \
   --manifest "$GROK1_MANIFEST" \
@@ -215,10 +215,10 @@ container format and must not be presented as deployable GOZ1 artifacts.
 
 ## Non-goals
 
-This runbook does not claim completion of [GitHub #35](https://github.com/rmems/grok-ozempic/issues/35)
-or [GitHub #36](https://github.com/rmems/grok-ozempic/issues/36), run full-model
+This runbook does not claim completion of [GitHub #35](https://github.com/rmems/ai-ozempic/issues/35)
+or [GitHub #36](https://github.com/rmems/ai-ozempic/issues/36), run full-model
 inference, quantize routers or norms, provision cloud resources, or rerun the
-multi-hour [GitHub #85](https://github.com/rmems/grok-ozempic/issues/85)
+multi-hour [GitHub #85](https://github.com/rmems/ai-ozempic/issues/85)
 experiment.
 
 It is not a cloud-credit or GPU-instance sprint runbook. There is no

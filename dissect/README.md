@@ -1,7 +1,7 @@
 # dissect/ — non-authoritative reference manifests
 
 This directory contains **non-authoritative** reference manifests consumed
-by `grok-ozempic`'s manifest loader (see
+by `ai-ozempic`'s manifest loader (see
 [`src/core/manifest.rs`](../src/core/manifest.rs) and
 [`docs/dissect-manifest.md`](../docs/dissect-manifest.md)).
 
@@ -31,7 +31,7 @@ wins. This repo does not produce manifests; it only consumes them.
 Resolved first-hit-wins by the selection seam introduced in phase 2:
 
 1. `QuantizationConfig.manifest_path` (explicit caller override).
-2. `GROK_OZEMPIC_MANIFEST` environment variable.
+2. `AI_OZEMPIC_MANIFEST`, then the legacy `GROK_OZEMPIC_MANIFEST` environment variable.
 3. In-tree fallback (this directory, `grok-1/baseline.json`).
 4. Legacy `router_patterns` substring heuristic in `stream.rs`.
 

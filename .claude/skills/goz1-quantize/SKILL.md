@@ -23,7 +23,7 @@ description: Pack Grok weights into GOZ1 via quantize-goz1 / run_quantization. U
 
 | Concern | Location |
 |---------|----------|
-| CLI | `src/bin/grok-ozempic/quantize.rs` |
+| CLI | `src/bin/ai-ozempic/quantize.rs` |
 | Stream / resolve_manifest | `src/core/stream.rs` |
 | Ternary quant | `src/core/quantizer.rs` |
 | NPY load | `src/core/npy.rs` |

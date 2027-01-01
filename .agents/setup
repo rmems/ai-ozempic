@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Amp orb setup for grok-ozempic.
+# Amp orb setup for ai-ozempic.
 #
 # Amp runs this from the repository root when it builds a project orb snapshot
 # (Debian 12, CPU only: orbs have no GPU). It must finish within 20 minutes and
@@ -74,7 +74,7 @@ repo_root="$(pwd)"
 tool_dirs=("$HOME/.cargo/bin" "$repo_root/.venv/bin" "$HOME/.local/bin")
 # shellcheck disable=SC2016 # $PATH must expand when the profile is sourced, not now.
 printf 'export PATH=%q:$PATH\n' "$(IFS=:; echo "${tool_dirs[*]}")" |
-  $SUDO tee /etc/profile.d/amp-orb-grok-ozempic.sh >/dev/null
+  $SUDO tee /etc/profile.d/amp-orb-ai-ozempic.sh >/dev/null
 for dir in "${tool_dirs[@]}"; do
   [ -d "$dir" ] || continue
   for tool in "$dir"/*; do
@@ -94,4 +94,4 @@ exclude_file="$(git rev-parse --git-path info/exclude)"
 mkdir -p "$(dirname "$exclude_file")"
 grep -qxF '/.venv/' "$exclude_file" 2>/dev/null || echo '/.venv/' >>"$exclude_file"
 
-echo "Amp orb setup for grok-ozempic finished."
+echo "Amp orb setup for ai-ozempic finished."

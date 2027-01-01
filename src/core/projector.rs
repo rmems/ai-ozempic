@@ -55,7 +55,7 @@ impl Projector {
     /// is the per-neuron accumulated ternary value over all steps.
     pub fn project(&mut self, input: &[f32]) -> Result<(Vec<usize>, Vec<f32>)> {
         if input.len() != self.input_dim {
-            return Err(crate::error::GrokOzempicError::DimensionMismatch {
+            return Err(crate::error::AiOzempicError::DimensionMismatch {
                 expected: self.input_dim,
                 got: input.len(),
             });

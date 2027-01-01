@@ -47,7 +47,7 @@ pub enum TensorClass {
     },
     /// No explicit manifest entry. Precision is taken from
     /// `manifest.defaults.precision`; absence of that field is a hard
-    /// error ([`crate::error::GrokOzempicError::MissingDefaultPrecision`]).
+    /// error ([`crate::error::AiOzempicError::MissingDefaultPrecision`]).
     Default,
 }
 

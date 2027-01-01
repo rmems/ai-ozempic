@@ -1,6 +1,6 @@
 //! Shared publication order for conversion and smoke metadata.
 use super::{
-    ARTIFACT_META_FILE, ArtifactIndex, GrokOzempicError, PLAN_FINGERPRINTS_FILE, Result,
+    ARTIFACT_META_FILE, AiOzempicError, ArtifactIndex, PLAN_FINGERPRINTS_FILE, Result,
     SMOKE_PLAN_FINGERPRINTS_FILE, WarningRecord, artifact_meta, conversion_summary,
     plan_fingerprint_map, receipt, reject_manifest_alias, smoke_summary, write_json,
 };
@@ -214,7 +214,7 @@ fn prepare_existing_copy(
         let input = source.metadata()?;
         let target = destination.metadata()?;
         if (input.dev(), input.ino()) == (target.dev(), target.ino()) {
-            return Err(GrokOzempicError::ArtifactValidation(
+            return Err(AiOzempicError::ArtifactValidation(
                 "input manifest aliases the manifest copy".into(),
             ));
         }
@@ -306,7 +306,7 @@ fn recognize_previous_summary(
     if !recognized_bytes(&existing, expected.as_bytes())
         && !receipt::records_file(receipt_path, path)?
     {
-        return Err(GrokOzempicError::ArtifactValidation(format!(
+        return Err(AiOzempicError::ArtifactValidation(format!(
             "existing file does not match the previous generated summary: {}; restore {} or use another output directory",
             path.display(),
             index_path.display()
@@ -338,7 +338,7 @@ pub(super) fn recognized_bytes(existing: &[u8], expected: &[u8]) -> bool {
 fn read_previous_index(path: &Path, emit_receipt: bool) -> Result<Option<ArtifactIndex>> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_file() => read_index_contents(path, emit_receipt),
-        Ok(_) => Err(GrokOzempicError::ArtifactValidation(format!(
+        Ok(_) => Err(AiOzempicError::ArtifactValidation(format!(
             "previous index is not a regular file: {}",
             path.display()
         ))),
@@ -508,7 +508,7 @@ fn finish_metadata_outputs(
         let meta = ARTIFACT_META_FILE;
         let meta_path = output_root.join(meta);
         fs::write(&meta_path, artifact_meta(index)).map_err(|error| {
-            GrokOzempicError::ArtifactValidation(format!(
+            AiOzempicError::ArtifactValidation(format!(
                 "could not write metadata {}: {error}",
                 meta_path.display()
             ))
@@ -524,7 +524,7 @@ fn finish_metadata_outputs(
             .and_then(|receipt| receipt::publish(&path, &receipt, permissions));
         if let Err(error) = result {
             fs::remove_file(summary_path).map_err(|cleanup| {
-                GrokOzempicError::ArtifactValidation(format!(
+                AiOzempicError::ArtifactValidation(format!(
                     "{error}; failed to remove incomplete run summary: {cleanup}"
                 ))
             })?;

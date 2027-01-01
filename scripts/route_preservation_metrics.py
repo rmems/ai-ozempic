@@ -348,7 +348,7 @@ def _certification_block(args: argparse.Namespace, certified: bool) -> dict:
 def _build_result(args: argparse.Namespace, m: _Measured) -> dict:
     return {
         "model_family": "grok-1",
-        "produced_by": "grok-ozempic scripts/route_preservation_metrics.py (GH #53 / RM-222)",
+        "produced_by": "ai-ozempic scripts/route_preservation_metrics.py (GH #53 / RM-222)",
         "certification": _certification_block(args, m.certified),
         "pilot": _pilot_provenance(args, m.metadata, len(m.ternary), len(m.preserve)),
         "summary": build_summary(m.weights, m.routing, certified=m.certified),

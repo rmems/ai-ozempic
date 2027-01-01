@@ -20,7 +20,7 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CKPT="${CKPT:-$HOME/.models/xai-grok-1/ckpt-0}"
 ART="${ART:-$HOME/.models/xai-grok-1/artifacts}/tau-sweep"
 TAUS="${TAUS:-0.0 0.05 0.1 0.2 0.3 0.5 0.7 1.0}"
-BIN="$REPO/target/release/grok-ozempic"
+BIN="$REPO/target/release/ai-ozempic"
 
 if command -v gtime >/dev/null 2>&1; then
   TIME_V=(gtime -v)

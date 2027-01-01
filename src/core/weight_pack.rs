@@ -1,4 +1,4 @@
-//! **GOZ1** — grok-ozempic packed checkpoint format (not GGUF).
+//! **GOZ1** — ai-ozempic packed checkpoint format (not GGUF).
 //!
 //! Little-endian container: metadata key/value pairs, tensor table with
 //! placeholder offsets, alignment padding, then streamed tensor blobs.
@@ -44,9 +44,9 @@ use std::{
     io::{self, Seek, SeekFrom, Write},
 };
 
-use crate::error::{GrokOzempicError, Result};
+use crate::error::{AiOzempicError, Result};
 
-/// File magic: ASCII `GOZ1` (grok-ozempic container), little-endian.
+/// File magic: ASCII `GOZ1` (ai-ozempic container), little-endian.
 ///
 /// The magic is the *format family* and stays `GOZ1`; the layout version is the
 /// `u32` that follows it.
@@ -182,27 +182,27 @@ impl<'a, W: Write + Seek> PackStreamWriter<'a, W> {
             }
             write_u32(writer, entry.tensor_type)?;
             tensor_types.push(entry.tensor_type);
-            offset_field_positions.push(writer.stream_position().map_err(GrokOzempicError::Io)?);
+            offset_field_positions.push(writer.stream_position().map_err(AiOzempicError::Io)?);
             write_u64(writer, 0u64)?;
             // Scale + threshold placeholders. NaN rather than 0.0 so a writer that
             // somehow finalizes without supplying real values produces a pack that
             // `verify_pack_file` rejects, instead of one that silently
             // reconstructs every ternary weight as zero (or claims τ = 0, which
             // would read as "nothing was silenced").
-            scale_field_positions.push(writer.stream_position().map_err(GrokOzempicError::Io)?);
+            scale_field_positions.push(writer.stream_position().map_err(AiOzempicError::Io)?);
             write_f32(writer, f32::NAN)?; // scale
             write_f32(writer, f32::NAN)?; // gif_threshold
             write_f32(writer, f32::NAN)?; // threshold_abs
             write_u32(writer, OZ1_ROW_SENTINEL)?;
         }
 
-        let header_end = writer.stream_position().map_err(GrokOzempicError::Io)?;
+        let header_end = writer.stream_position().map_err(AiOzempicError::Io)?;
         let padding_needed = (DATA_ALIGNMENT - (header_end % DATA_ALIGNMENT)) % DATA_ALIGNMENT;
         writer
             .write_all(&vec![0u8; padding_needed as usize])
-            .map_err(GrokOzempicError::Io)?;
+            .map_err(AiOzempicError::Io)?;
 
-        let data_section_start = writer.stream_position().map_err(GrokOzempicError::Io)?;
+        let data_section_start = writer.stream_position().map_err(AiOzempicError::Io)?;
 
         Ok(Self {
             writer,
@@ -223,13 +223,13 @@ impl<'a, W: Write + Seek> PackStreamWriter<'a, W> {
         // must be zero because no GIF gate ran: a nonzero one here would read
         // as a silencing cut that never happened.
         if !stats.scale.is_finite() || stats.scale != 1.0 {
-            return Err(GrokOzempicError::PackWrite(format!(
+            return Err(AiOzempicError::PackWrite(format!(
                 "write_tensor_data: tensor {idx} is fp16 and must have scale 1.0, got {}",
                 stats.scale
             )));
         }
         if stats.gif_threshold != 0.0 || stats.threshold_abs != 0.0 {
-            return Err(GrokOzempicError::PackWrite(format!(
+            return Err(AiOzempicError::PackWrite(format!(
                 "write_tensor_data: tensor {idx} is fp16 and must have zero thresholds, got \
                  gif_threshold={} threshold_abs={}",
                 stats.gif_threshold, stats.threshold_abs
@@ -242,7 +242,7 @@ impl<'a, W: Write + Seek> PackStreamWriter<'a, W> {
         // alpha is a magnitude -- sign lives in the trit -- so a negative
         // alpha would invert every weight in the tensor.
         if !stats.scale.is_finite() || stats.scale < 0.0 {
-            return Err(GrokOzempicError::PackWrite(format!(
+            return Err(AiOzempicError::PackWrite(format!(
                 "write_tensor_data: tensor {idx} has non-finite or negative scale {}; a pack \
                  must be dequantizable from its own contents",
                 stats.scale
@@ -255,17 +255,17 @@ impl<'a, W: Write + Seek> PackStreamWriter<'a, W> {
     /// The explicit `(0, 0)` pair is allowed (dense ternary, no GIF sparsification).
     fn validate_ternary_threshold_pair(idx: usize, gif: f32, abs_cut: f32) -> Result<()> {
         if !gif.is_finite() || gif < 0.0 {
-            return Err(GrokOzempicError::PackWrite(format!(
+            return Err(AiOzempicError::PackWrite(format!(
                 "write_tensor_data: tensor {idx} has non-finite or negative gif_threshold {gif}"
             )));
         }
         if !abs_cut.is_finite() || abs_cut < 0.0 {
-            return Err(GrokOzempicError::PackWrite(format!(
+            return Err(AiOzempicError::PackWrite(format!(
                 "write_tensor_data: tensor {idx} has non-finite or negative threshold_abs {abs_cut}"
             )));
         }
         if gif == 0.0 && abs_cut != 0.0 {
-            return Err(GrokOzempicError::PackWrite(format!(
+            return Err(AiOzempicError::PackWrite(format!(
                 "write_tensor_data: tensor {idx} has inconsistent thresholds \
                  (gif_threshold={gif}, threshold_abs={abs_cut}); non-zero absolute cut with \
                  zero multiplier per RM-252"
@@ -293,7 +293,7 @@ impl<'a, W: Write + Seek> PackStreamWriter<'a, W> {
     /// while we still know it.
     pub fn write_tensor_data(&mut self, data: &[u8], stats: TensorRowStats) -> Result<()> {
         if self.tensors_written >= self.tensor_count {
-            return Err(GrokOzempicError::PackWrite(
+            return Err(AiOzempicError::PackWrite(
                 "write_tensor_data: more blobs than tensor headers".into(),
             ));
         }
@@ -303,27 +303,21 @@ impl<'a, W: Write + Seek> PackStreamWriter<'a, W> {
             &stats,
         )?;
         self.real_stats.push(stats);
-        let pos = self
-            .writer
-            .stream_position()
-            .map_err(GrokOzempicError::Io)?;
+        let pos = self.writer.stream_position().map_err(AiOzempicError::Io)?;
         self.real_offsets.push(pos - self.data_section_start);
-        self.writer.write_all(data).map_err(GrokOzempicError::Io)?;
-        let cur = self
-            .writer
-            .stream_position()
-            .map_err(GrokOzempicError::Io)?;
+        self.writer.write_all(data).map_err(AiOzempicError::Io)?;
+        let cur = self.writer.stream_position().map_err(AiOzempicError::Io)?;
         let pad = (DATA_ALIGNMENT - (cur % DATA_ALIGNMENT)) % DATA_ALIGNMENT;
         self.writer
             .write_all(&vec![0u8; pad as usize])
-            .map_err(GrokOzempicError::Io)?;
+            .map_err(AiOzempicError::Io)?;
         self.tensors_written += 1;
         Ok(())
     }
 
     pub fn finalize(self) -> Result<()> {
         if self.tensors_written != self.tensor_count {
-            return Err(GrokOzempicError::PackWrite(format!(
+            return Err(AiOzempicError::PackWrite(format!(
                 "finalize: expected {} tensor blobs, got {}",
                 self.tensor_count, self.tensors_written
             )));
@@ -331,7 +325,7 @@ impl<'a, W: Write + Seek> PackStreamWriter<'a, W> {
         if self.real_offsets.len() != self.offset_field_positions.len()
             || self.real_stats.len() != self.scale_field_positions.len()
         {
-            return Err(GrokOzempicError::PackWrite(
+            return Err(AiOzempicError::PackWrite(
                 "internal: offset/scale bookkeeping mismatch".into(),
             ));
         }
@@ -342,7 +336,7 @@ impl<'a, W: Write + Seek> PackStreamWriter<'a, W> {
         {
             self.writer
                 .seek(SeekFrom::Start(*offset_pos))
-                .map_err(GrokOzempicError::Io)?;
+                .map_err(AiOzempicError::Io)?;
             write_u64(self.writer, *real_offset)?;
         }
         // The three f32s are consecutive, so one seek per row patches all of
@@ -354,14 +348,14 @@ impl<'a, W: Write + Seek> PackStreamWriter<'a, W> {
         {
             self.writer
                 .seek(SeekFrom::Start(*scale_pos))
-                .map_err(GrokOzempicError::Io)?;
+                .map_err(AiOzempicError::Io)?;
             write_f32(self.writer, stats.scale)?;
             write_f32(self.writer, stats.gif_threshold)?;
             write_f32(self.writer, stats.threshold_abs)?;
         }
         self.writer
             .seek(SeekFrom::End(0))
-            .map_err(GrokOzempicError::Io)?;
+            .map_err(AiOzempicError::Io)?;
         Ok(())
     }
 }
@@ -393,7 +387,7 @@ mod tests {
         let mut m = BTreeMap::new();
         m.insert(
             "oz.name".into(),
-            PackMetaValue::Str("grok-ozempic-test".into()),
+            PackMetaValue::Str("ai-ozempic-test".into()),
         );
         m.insert("oz.quantization_version".into(), PackMetaValue::U32(1));
         m

@@ -5,7 +5,7 @@ use super::scan::{
     InventoryScan, ScanDtype, ScanRole, load_inventory_scan, parse_inventory_scan_bytes,
 };
 use crate::core::stream::GROK1_BLOCK_COUNT;
-use crate::error::GrokOzempicError;
+use crate::error::AiOzempicError;
 use crate::types::{
     GROK1_BLOCK_SLOTS, GROK1_HIDDEN_DIM, GROK1_TENSOR_F32, GROK1_TENSOR_INT8, GROK1_TENSOR_QUANT,
     GROK1_TENSOR_TOTAL, GROK1_TENSOR_TOTAL_BYTES, GROK1_TENSOR_TOTAL_ELEMENTS, GROK1_VOCAB_SIZE,
@@ -218,7 +218,7 @@ fn rejects_unsupported_schema_version() {
     assert!(
         matches!(
             err,
-            GrokOzempicError::ManifestSchemaVersion {
+            AiOzempicError::ManifestSchemaVersion {
                 got: 1,
                 expected: 2
             }
@@ -249,7 +249,7 @@ fn load_inventory_scan_reads_a_file_and_rejects_missing_paths() {
     fs::remove_file(&path).unwrap();
     let err = load_inventory_scan(&path).unwrap_err();
     assert!(
-        matches!(err, GrokOzempicError::ManifestIo { .. }),
+        matches!(err, AiOzempicError::ManifestIo { .. }),
         "got {err:?}"
     );
     let _ = fs::remove_dir_all(&dir);
@@ -259,7 +259,7 @@ fn load_inventory_scan_reads_a_file_and_rejects_missing_paths() {
 fn rejects_malformed_json() {
     let err = parse_inventory_scan_bytes(b"{ not json", "<bad>").unwrap_err();
     assert!(
-        matches!(err, GrokOzempicError::ManifestParse { .. }),
+        matches!(err, AiOzempicError::ManifestParse { .. }),
         "got {err:?}"
     );
 }

@@ -26,7 +26,7 @@ use crate::{
     core::weight_pack::{
         DATA_ALIGNMENT, OZ1_ROW_SENTINEL, OZ1_VERSION, TENSOR_F16, TENSOR_TERNARY,
     },
-    error::{GrokOzempicError, Result},
+    error::{AiOzempicError, Result},
 };
 
 const OZ1_MAGIC: u32 = u32::from_le_bytes(*b"GOZ1");
@@ -80,18 +80,18 @@ pub struct PackVerifyReport {
 }
 
 pub fn verify_pack_file(path: &Path) -> Result<PackVerifyReport> {
-    let mut f = File::open(path).map_err(GrokOzempicError::Io)?;
-    let file_size = f.metadata().map_err(GrokOzempicError::Io)?.len();
+    let mut f = File::open(path).map_err(AiOzempicError::Io)?;
+    let file_size = f.metadata().map_err(AiOzempicError::Io)?.len();
 
     let magic = read_u32(&mut f)?;
     if magic != OZ1_MAGIC {
-        return Err(GrokOzempicError::InvalidConfig(format!(
+        return Err(AiOzempicError::InvalidConfig(format!(
             "GOZ1 verify: bad magic (expected GOZ1), got {magic:#x}"
         )));
     }
     let version = read_u32(&mut f)?;
     if version == 0 || version > OZ1_VERSION {
-        return Err(GrokOzempicError::InvalidConfig(format!(
+        return Err(AiOzempicError::InvalidConfig(format!(
             "GOZ1 verify: unsupported container version {version} (this build understands 1..={OZ1_VERSION})"
         )));
     }
@@ -136,7 +136,7 @@ pub fn verify_pack_file(path: &Path) -> Result<PackVerifyReport> {
         if has_scales {
             let sentinel = read_u32(&mut f)?;
             if sentinel != OZ1_ROW_SENTINEL {
-                return Err(GrokOzempicError::InvalidConfig(format!(
+                return Err(AiOzempicError::InvalidConfig(format!(
                     "GOZ1 verify: tensor {} ({}) row sentinel is {:#x}, expected {:#x}; the row \
                      width this reader expects for version {} does not match the file",
                     i, name, sentinel, OZ1_ROW_SENTINEL, version
@@ -153,16 +153,16 @@ pub fn verify_pack_file(path: &Path) -> Result<PackVerifyReport> {
         });
     }
 
-    let header_end = f.stream_position().map_err(GrokOzempicError::Io)?;
+    let header_end = f.stream_position().map_err(AiOzempicError::Io)?;
     let padding_needed = (DATA_ALIGNMENT - (header_end % DATA_ALIGNMENT)) % DATA_ALIGNMENT;
     f.seek(SeekFrom::Current(padding_needed as i64))
-        .map_err(GrokOzempicError::Io)?;
-    let data_section_start = f.stream_position().map_err(GrokOzempicError::Io)?;
+        .map_err(AiOzempicError::Io)?;
+    let data_section_start = f.stream_position().map_err(AiOzempicError::Io)?;
 
     let mut expected_rel: u64 = 0;
     for (i, info) in infos.iter().enumerate() {
         if info.data_offset != expected_rel {
-            return Err(GrokOzempicError::InvalidConfig(format!(
+            return Err(AiOzempicError::InvalidConfig(format!(
                 "GOZ1 verify: tensor {} ({}) data_offset {} != expected cumulative {}",
                 i, info.name, info.data_offset, expected_rel
             )));
@@ -173,14 +173,14 @@ pub fn verify_pack_file(path: &Path) -> Result<PackVerifyReport> {
         // ternary one silently dequantizes to garbage (or to all-zero).
         if let Some(scale) = info.scale {
             if info.tensor_type == TENSOR_TERNARY && (!scale.is_finite() || scale < 0.0) {
-                return Err(GrokOzempicError::InvalidConfig(format!(
+                return Err(AiOzempicError::InvalidConfig(format!(
                     "GOZ1 verify: tensor {} ({}) is ternary with non-finite or negative scale {}; the pack \
                      cannot be dequantized from its own contents",
                     i, info.name, scale
                 )));
             }
             if info.tensor_type == TENSOR_F16 && (!scale.is_finite() || scale != 1.0) {
-                return Err(GrokOzempicError::InvalidConfig(format!(
+                return Err(AiOzempicError::InvalidConfig(format!(
                     "GOZ1 verify: tensor {} ({}) is fp16 with invalid scale {}; expected 1.0",
                     i, info.name, scale,
                 )));
@@ -196,14 +196,14 @@ pub fn verify_pack_file(path: &Path) -> Result<PackVerifyReport> {
         if let Some((gif, abs_cut)) = info.thresholds {
             let bad = !gif.is_finite() || gif < 0.0 || !abs_cut.is_finite() || abs_cut < 0.0;
             if bad {
-                return Err(GrokOzempicError::InvalidConfig(format!(
+                return Err(AiOzempicError::InvalidConfig(format!(
                     "GOZ1 verify: tensor {} ({}) has non-finite or negative threshold \
                      (gif_threshold={}, threshold_abs={})",
                     i, info.name, gif, abs_cut
                 )));
             }
             if info.tensor_type == TENSOR_F16 && (gif != 0.0 || abs_cut != 0.0) {
-                return Err(GrokOzempicError::InvalidConfig(format!(
+                return Err(AiOzempicError::InvalidConfig(format!(
                     "GOZ1 verify: tensor {} ({}) is fp16 but claims a GIF threshold \
                      (gif_threshold={}, threshold_abs={}); expected 0.0",
                     i, info.name, gif, abs_cut
@@ -215,7 +215,7 @@ pub fn verify_pack_file(path: &Path) -> Result<PackVerifyReport> {
                 // `(0, 0)` pair is allowed (dense ternary, no GIF sparsification).
                 // Writer `validate_stats_ternary` enforces the same rule.
                 if gif == 0.0 && abs_cut != 0.0 {
-                    return Err(GrokOzempicError::InvalidConfig(format!(
+                    return Err(AiOzempicError::InvalidConfig(format!(
                         "GOZ1 verify: tensor {} ({}) has inconsistent thresholds \
                          (gif_threshold={}, threshold_abs={}); non-zero absolute cut \
                          with zero multiplier per RM-252",
@@ -228,7 +228,7 @@ pub fn verify_pack_file(path: &Path) -> Result<PackVerifyReport> {
         let abs = data_section_start + info.data_offset;
         let end = abs.saturating_add(nbytes);
         if end > file_size {
-            return Err(GrokOzempicError::InvalidConfig(format!(
+            return Err(AiOzempicError::InvalidConfig(format!(
                 "GOZ1 verify: tensor {} ({}) blob end {} exceeds file size {}",
                 i, info.name, end, file_size
             )));
@@ -237,7 +237,7 @@ pub fn verify_pack_file(path: &Path) -> Result<PackVerifyReport> {
     }
 
     if data_section_start + expected_rel > file_size {
-        return Err(GrokOzempicError::InvalidConfig(format!(
+        return Err(AiOzempicError::InvalidConfig(format!(
             "GOZ1 verify: declared tensor payloads need {} bytes past data section start, file has {}",
             expected_rel,
             file_size.saturating_sub(data_section_start)
@@ -288,10 +288,10 @@ fn tensor_nbytes(info: &TensorInfoParsed) -> Result<u64> {
     let n: u64 = info.shape.iter().product();
     match info.tensor_type {
         TENSOR_F16 => n.checked_mul(2).ok_or_else(|| {
-            GrokOzempicError::InvalidConfig("GOZ1 verify: shape overflow (f16)".into())
+            AiOzempicError::InvalidConfig("GOZ1 verify: shape overflow (f16)".into())
         }),
         TENSOR_TERNARY => Ok(n.div_ceil(4)),
-        other => Err(GrokOzempicError::InvalidConfig(format!(
+        other => Err(AiOzempicError::InvalidConfig(format!(
             "GOZ1 verify: unknown tensor type {other} (cannot compute size)"
         ))),
     }
@@ -303,41 +303,41 @@ fn align_up(n: u64, align: u64) -> u64 {
 
 fn read_u32<R: Read>(r: &mut R) -> Result<u32> {
     let mut b = [0u8; 4];
-    r.read_exact(&mut b).map_err(GrokOzempicError::Io)?;
+    r.read_exact(&mut b).map_err(AiOzempicError::Io)?;
     Ok(u32::from_le_bytes(b))
 }
 
 fn read_u64<R: Read>(r: &mut R) -> Result<u64> {
     let mut b = [0u8; 8];
-    r.read_exact(&mut b).map_err(GrokOzempicError::Io)?;
+    r.read_exact(&mut b).map_err(AiOzempicError::Io)?;
     Ok(u64::from_le_bytes(b))
 }
 
 fn read_f32<R: Read>(r: &mut R) -> Result<f32> {
     let mut b = [0u8; 4];
-    r.read_exact(&mut b).map_err(GrokOzempicError::Io)?;
+    r.read_exact(&mut b).map_err(AiOzempicError::Io)?;
     Ok(f32::from_le_bytes(b))
 }
 
 fn read_str<R: Read>(r: &mut R) -> Result<String> {
     let len = read_u64(r)? as usize;
     let mut buf = vec![0u8; len];
-    r.read_exact(&mut buf).map_err(GrokOzempicError::Io)?;
+    r.read_exact(&mut buf).map_err(AiOzempicError::Io)?;
     String::from_utf8(buf)
-        .map_err(|e| GrokOzempicError::InvalidConfig(format!("GOZ1: invalid utf8: {e}")))
+        .map_err(|e| AiOzempicError::InvalidConfig(format!("GOZ1: invalid utf8: {e}")))
 }
 
 fn skip_meta_value<R: Read>(r: &mut R, vtype: u32) -> Result<()> {
     match vtype {
         META_U32 => {
             let mut b = [0u8; 4];
-            r.read_exact(&mut b).map_err(GrokOzempicError::Io)?;
+            r.read_exact(&mut b).map_err(AiOzempicError::Io)?;
         }
         META_STR => {
             let _s = read_str(r)?;
         }
         _ => {
-            return Err(GrokOzempicError::InvalidConfig(format!(
+            return Err(AiOzempicError::InvalidConfig(format!(
                 "GOZ1 verify: unsupported metadata value type {vtype}"
             )));
         }
@@ -370,7 +370,7 @@ mod tests {
                     .as_nanos()
             ));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("grok_ozempic_verify_test.goz1");
+        let path = dir.join("ai_ozempic_verify_test.goz1");
         let _ = std::fs::remove_file(&path);
 
         let mut meta = BTreeMap::new();
@@ -416,7 +416,7 @@ mod tests {
                     .as_nanos()
             ));
         std::fs::create_dir_all(&base).unwrap();
-        base.join(format!("grok_ozempic_{tag}_{}.goz1", std::process::id()))
+        base.join(format!("ai_ozempic_{tag}_{}.goz1", std::process::id()))
     }
 
     fn write_pack(path: &Path, headers: &[PackTensorHeader], blobs: &[(&[u8], TensorRowStats)]) {
@@ -804,5 +804,45 @@ mod tests {
         let err = verify_pack_file(&path).unwrap_err().to_string();
         assert!(err.contains("threshold"), "got: {err}");
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn verifier_distinguishes_bad_header_truncated_payload_and_padding() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("weights.goz1");
+        make_v1_pack(&path);
+        let bytes = std::fs::read(&path).unwrap();
+        let start = verify_pack_file(&path).unwrap().data_section_start as usize;
+        let mut bad_magic = bytes.clone();
+        bad_magic[0] ^= 1;
+        for (corrupt, expected) in [
+            (bad_magic, "magic"),
+            (bytes[..start + 1].to_vec(), "blob end"),
+            (bytes[..start + 2].to_vec(), "declared tensor payloads"),
+        ] {
+            std::fs::write(&path, corrupt).unwrap();
+            let error = verify_pack_file(&path).unwrap_err();
+            assert!(
+                error.to_string().to_lowercase().contains(expected),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn metadata_reader_checks_value_types_and_string_encoding() {
+        let mut data = &42u32.to_le_bytes()[..];
+        skip_meta_value(&mut data, META_U32).unwrap();
+        assert!(data.is_empty());
+        let error = skip_meta_value(&mut data, u32::MAX).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("unsupported metadata value type")
+        );
+        let mut invalid = 1u64.to_le_bytes().to_vec();
+        invalid.push(0xff);
+        let error = read_str(&mut invalid.as_slice()).unwrap_err();
+        assert!(error.to_string().contains("invalid utf8"));
     }
 }

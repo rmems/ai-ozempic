@@ -18,16 +18,16 @@
 //! - `TensorClass::TernaryCandidate`  → [`TensorPrecision::TernarySnn`]
 //! - `TensorClass::Default`           → parsed from
 //!   `manifest.defaults.precision`. Absence of a manifest, or of that
-//!   field, is [`GrokOzempicError::MissingDefaultPrecision`] — not a
+//!   field, is [`AiOzempicError::MissingDefaultPrecision`] — not a
 //!   silent ternary fallback.
 //!
 //! Unknown `defaults.precision` strings are a **hard failure**
-//! ([`GrokOzempicError::ManifestInvalidPrecision`]) to match the rest of
+//! ([`AiOzempicError::ManifestInvalidPrecision`]) to match the rest of
 //! the manifest validation story.
 
 use crate::{
     core::{manifest::DissectManifest, selection::TensorClass},
-    error::{GrokOzempicError, Result},
+    error::{AiOzempicError, Result},
     types::{QuantizationConfig, TensorPrecision},
 };
 
@@ -68,10 +68,10 @@ pub fn decide_for_tensor(
 
 fn resolve_default_precision(manifest: Option<&DissectManifest>) -> Result<TensorPrecision> {
     let Some(m) = manifest else {
-        return Err(GrokOzempicError::MissingDefaultPrecision);
+        return Err(AiOzempicError::MissingDefaultPrecision);
     };
     match m.defaults.precision.as_deref() {
-        None => Err(GrokOzempicError::MissingDefaultPrecision),
+        None => Err(AiOzempicError::MissingDefaultPrecision),
         Some(s) => parse_precision_str(s),
     }
 }
@@ -103,7 +103,7 @@ fn resolve_threshold(
     };
     // Manifest JSON and CLI can both supply thresholds; reject non-finite / negative
     // before quantize_f32 applies overlapping gates (Codex on #43).
-    crate::types::validate_gif_threshold(raw).map_err(GrokOzempicError::InvalidConfig)?;
+    crate::types::validate_gif_threshold(raw).map_err(AiOzempicError::InvalidConfig)?;
     Ok(raw)
 }
 
@@ -116,7 +116,7 @@ pub fn parse_precision_str(s: &str) -> Result<TensorPrecision> {
         "ternary_snn" => Ok(TensorPrecision::TernarySnn),
         "fp16" => Ok(TensorPrecision::Fp16),
         "preserve" => Ok(TensorPrecision::Preserve),
-        other => Err(GrokOzempicError::ManifestInvalidPrecision {
+        other => Err(AiOzempicError::ManifestInvalidPrecision {
             got: other.to_string(),
         }),
     }
@@ -150,7 +150,7 @@ mod tests {
     #[test]
     fn parse_precision_hard_fails_on_unknown() {
         match parse_precision_str("mystery_tier") {
-            Err(GrokOzempicError::ManifestInvalidPrecision { got }) => {
+            Err(AiOzempicError::ManifestInvalidPrecision { got }) => {
                 assert_eq!(got, "mystery_tier");
             }
             other => panic!("expected ManifestInvalidPrecision, got {other:?}"),
@@ -229,7 +229,7 @@ mod tests {
         let config = config_with_threshold(0.05);
         let err = decide(&TensorClass::Default, None, &config).unwrap_err();
         assert!(
-            matches!(err, GrokOzempicError::MissingDefaultPrecision),
+            matches!(err, AiOzempicError::MissingDefaultPrecision),
             "got {err:?}"
         );
     }
@@ -240,7 +240,7 @@ mod tests {
         let m = manifest_with_defaults(None, None);
         let err = decide(&TensorClass::Default, Some(&m), &config).unwrap_err();
         assert!(
-            matches!(err, GrokOzempicError::MissingDefaultPrecision),
+            matches!(err, AiOzempicError::MissingDefaultPrecision),
             "got {err:?}"
         );
     }
@@ -251,7 +251,7 @@ mod tests {
         let m = manifest_with_defaults(Some("bogus"), None);
         let err = decide(&TensorClass::Default, Some(&m), &config).unwrap_err();
         assert!(
-            matches!(err, GrokOzempicError::ManifestInvalidPrecision { .. }),
+            matches!(err, AiOzempicError::ManifestInvalidPrecision { .. }),
             "got {err:?}"
         );
     }
@@ -262,7 +262,7 @@ mod tests {
         let m = manifest_with_defaults(Some("preserve"), Some(-0.5));
         let err = decide(&TensorClass::Default, Some(&m), &config).unwrap_err();
         assert!(
-            matches!(err, GrokOzempicError::InvalidConfig(_)),
+            matches!(err, AiOzempicError::InvalidConfig(_)),
             "got {err:?}"
         );
     }
@@ -276,7 +276,7 @@ mod tests {
         };
         let err = decide(&cls, None, &config).unwrap_err();
         assert!(
-            matches!(err, GrokOzempicError::InvalidConfig(_)),
+            matches!(err, AiOzempicError::InvalidConfig(_)),
             "got {err:?}"
         );
     }

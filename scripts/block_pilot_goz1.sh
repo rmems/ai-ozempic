@@ -38,8 +38,8 @@ TAU_EXPERT="${TAU_EXPERT:-0.9}"
 CKPT="${CKPT:-$HOME/.models/xai-grok-1/ckpt-0}"
 # Token embedding shard: block 0's real attention input (see EMBED_ARGS below).
 EMBED_SHARD="${EMBED_SHARD:-tensor00000_000}"
-DISSECT_RUN="${GROK_OZEMPIC_DISSECT_RUN:-$HOME/rmems/grok-result/xai-dissect/LATEST_CORRECT_GROK1_RUN}"
-# GROK_OZEMPIC_DISSECT_RUN accepts either the run root or the already-resolved
+DISSECT_RUN="${AI_OZEMPIC_DISSECT_RUN:-${GROK_OZEMPIC_DISSECT_RUN:-$HOME/rmems/grok-result/xai-dissect/LATEST_CORRECT_GROK1_RUN}}"
+# AI_OZEMPIC_DISSECT_RUN accepts either the run root or the already-resolved
 # run3 dir (GH #102). Probe direct-then-nested, matching justfile:261-278 and
 # resolve_run3_conversion_manifest() in src/core/stream.rs. Before this, the
 # error message at the bottom of this block promised both shapes while the code
@@ -51,7 +51,7 @@ else
   RUN3="$DISSECT_RUN/manifests/xai-grok-1-ckpt-0"
 fi
 ART="${ART:-$HOME/.models/xai-grok-1/artifacts}/block-pilot"
-BIN="$REPO/target/release/grok-ozempic"
+BIN="$REPO/target/release/ai-ozempic"
 BLOCK_LABEL="$(printf 'block_%03d' "$BLOCK")"
 TAG="${BLOCK_LABEL}-${MODE}"
 
@@ -70,7 +70,7 @@ fi
 for required in conversion-manifest.json quant-plan.json pilot-selection-plan.json; do
   [ -f "$RUN3/$required" ] || {
     echo "error: run3 $required not found under $RUN3" >&2
-    echo "       set GROK_OZEMPIC_DISSECT_RUN to the xai-dissect run root (or the resolved .../manifests/xai-grok-1-ckpt-0 dir; both are accepted -- GH #102)" >&2
+    echo "       set AI_OZEMPIC_DISSECT_RUN to the xai-dissect run root (or the resolved .../manifests/xai-grok-1-ckpt-0 dir; both are accepted -- GH #102)" >&2
     exit 1
   }
 done
@@ -204,7 +204,7 @@ m["defaults"].pop("gif_threshold", None)
 # absent key is fine, an explicit null is not. So omit it when upstream omits it,
 # and only reject a present-but-non-string value.
 produced_by = {
-    "tool": "grok-ozempic scripts/block_pilot_goz1.sh (derived; xai-dissect remains authoritative)",
+    "tool": "ai-ozempic scripts/block_pilot_goz1.sh (derived; xai-dissect remains authoritative)",
     "commit": None,
 }
 if "version" in m["produced_by"]:

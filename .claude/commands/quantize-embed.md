@@ -58,7 +58,7 @@ fi
 ART="${ART:-$HOME/.models/xai-grok-1/artifacts}"
 mkdir -p "$ART"
 cargo build --release --features cli --locked &&
-"${TIME_V[@]}" ./target/release/grok-ozempic quantize-goz1 \
+"${TIME_V[@]}" ./target/release/ai-ozempic quantize-goz1 \
   --input-dir "$STAGE" \
   --output "$ART/grok1-first-embed.goz1" \
   --manifest dissect/grok-1/structural-manifest.json \

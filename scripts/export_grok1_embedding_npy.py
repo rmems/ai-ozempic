@@ -2,7 +2,7 @@
 r"""
 Export a Grok-1 official pickle shard payload to a stream-compatible .npy file.
 
-Official ``xai-org/grok-1`` ckpt-0 shards are JAX/pickle frames. ``grok-ozempic``
+Official ``xai-org/grok-1`` ckpt-0 shards are JAX/pickle frames. ``ai-ozempic``
 ``stream::run_quantization`` only accepts ``*.safetensors`` or flat ``*.npy``
 (NpyDir). This script bridges **embedding-first** for the first GOZ1 experiment
 (GitHub #37 / Linear RM-189).

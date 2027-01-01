@@ -1,16 +1,17 @@
 [package]
-name = "grok-ozempic"
+name = "ai-ozempic"
 version = "0.3.0"
 edition = "2024"
 rust-version = "1.88"
-description = "SNN-logic quantization for Grok models — turning big model into spikes"
-repository = "https://github.com/rmems/grok-ozempic"
+description = "Out-of-core SNN quantization and GOZ1 packing with Grok-1 as the reference model"
+repository = "https://github.com/rmems/ai-ozempic"
 license = "Apache-2.0 OR MIT"
 keywords = ["snn", "spiking", "quantization", "moe", "grok"]
 categories = ["science", "algorithms"]
 readme = "README.md"
 
 [dependencies]
+bytemuck = { version = "1", features = ["extern_crate_alloc"] }
 myelin-accelerator = { version = "0.2.0", optional = true, default-features = false }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -19,17 +20,18 @@ sha2 = "0.11.0"
 thiserror = "2.0"
 safetensors = "0.8.0"          # optional HF-style shards (JAX workflows often use .npy via npy module)
 memmap2 = "0.9"              # zero-copy memory-mapped file I/O for out-of-core streaming
-half = "2.4"                 # FP16 (f16) type for mixed-precision router weights
+half = { version = "2.4", features = ["bytemuck"] }                 # FP16 (f16) type for mixed-precision router weights
 clap = { version = "4.6.1", features = ["derive"], optional = true }
 anyhow = { version = "1.0.102", optional = true }
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 rustix = { version = "1", features = ["process"] }
 
 [target.'cfg(windows)'.dependencies]
+file-id = "0.2.3"
 winapi-util = "0.1.11"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem"] }
 
@@ -40,7 +42,7 @@ myelin = ["dep:myelin-accelerator"]
 cuda = ["myelin", "myelin-accelerator/cuda"]
 
 [[bin]]
-name = "grok-ozempic"
+name = "ai-ozempic"
 required-features = ["cli"]
 
 # Standalone crate when nested under a parent workspace (see parent Cargo.toml).

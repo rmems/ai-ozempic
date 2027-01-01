@@ -7,7 +7,7 @@ use crate::core::manifest::{
     DissectManifest, Fp16Entry, PreserveEntry, uses_exact_inventory_counts,
 };
 use crate::core::selection::TensorClass;
-use crate::error::{GrokOzempicError, Result};
+use crate::error::{AiOzempicError, Result};
 use crate::types::{QuantizationConfig, TensorPrecision};
 
 /// Orchestration-level verb for a planned tensor transform.
@@ -47,7 +47,7 @@ impl OperationKind {
         } else if is_float_source_dtype(dtype) {
             Ok(Self::QuantizeTernary)
         } else {
-            Err(GrokOzempicError::MixedInventoryDtype {
+            Err(AiOzempicError::MixedInventoryDtype {
                 pattern: format!("dtype={dtype}"),
             })
         }
@@ -306,7 +306,7 @@ fn ternary_operation_from_inventory<I: ModelInventory>(
     match (saw_quantized, saw_float, saw_other) {
         (true, false, false) => Ok(OperationKind::WrapExistingQuantized),
         (false, true, false) | (false, false, false) => Ok(OperationKind::QuantizeTernary),
-        _ => Err(GrokOzempicError::MixedInventoryDtype {
+        _ => Err(AiOzempicError::MixedInventoryDtype {
             pattern: pattern.to_string(),
         }),
     }
@@ -749,7 +749,7 @@ mod tests {
             schema_version: MANIFEST_SCHEMA_VERSION,
             model: ManifestModel {
                 family: "test-model".into(),
-                source: "grok-ozempic/test".into(),
+                source: "ai-ozempic/test".into(),
                 tensor_name_convention: MANIFEST_NAME_CONVENTION_V2.into(),
             },
             produced_by: None,
@@ -873,7 +873,7 @@ mod tests {
         assert!(
             matches!(
                 err,
-                crate::error::GrokOzempicError::MixedInventoryDtype { .. }
+                crate::error::AiOzempicError::MixedInventoryDtype { .. }
             ),
             "got {err:?}"
         );
