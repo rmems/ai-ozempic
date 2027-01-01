@@ -1270,12 +1270,14 @@ mod tests {
     }
 
     fn utf8_pack_fixture() -> tempfile::TempDir {
-        let parent = std::env::temp_dir();
-        // QuantizationConfig takes UTF-8 paths. Use a representable fixture
-        // root on Unix when TMPDIR contains bytes outside UTF-8.
+        let dir = tempfile::tempdir().expect("temporary directory for pack fixture");
+        // QuantizationConfig takes UTF-8 paths.
         #[cfg(unix)]
-        let parent = parent.to_str().map_or_else(|| Path::new("/tmp"), Path::new);
-        tempfile::tempdir_in(parent).expect("temporary directory for pack fixture")
+        if dir.path().to_str().is_none() {
+            return tempfile::tempdir_in("/tmp")
+                .expect("UTF-8 temporary directory for pack fixture");
+        }
+        dir
     }
 
     #[test]

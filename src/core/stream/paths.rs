@@ -53,9 +53,33 @@ pub(super) fn open_output(
     extension: &str,
 ) -> Result<std::fs::File> {
     if output.is_symlink() && !output.try_exists()? {
-        return open_target(&path_key(output), manifest, weights, extension);
+        #[cfg(unix)]
+        let target = dangling_output_target(output)?;
+        #[cfg(not(unix))]
+        let target = path_key(output);
+        return open_target(&target, manifest, weights, extension);
     }
     open_target(output, manifest, weights, extension)
+}
+
+/// Keep the caller's spelling for I/O. A relative path can be usable even
+/// when its absolute spelling exceeds the kernel's path-length limit.
+#[cfg(unix)]
+fn dangling_output_target(output: &Path) -> std::io::Result<PathBuf> {
+    use std::io::ErrorKind;
+    let mut path = output.to_owned();
+    for _ in 0..=40 {
+        match path.read_link() {
+            Ok(target) => path = path.with_file_name(target),
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::InvalidInput) => {
+                return Ok(path);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::from_raw_os_error(
+        rustix::io::Errno::LOOP.raw_os_error(),
+    ))
 }
 
 fn open_target(
